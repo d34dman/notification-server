@@ -187,6 +187,41 @@ CORS_ORIGIN=http://localhost:3000,http://localhost:3001,http://localhost:8080
 CORS_ORIGIN=https://app.yourcompany.com,https://admin.yourcompany.com
 ```
 
+## Environment Variables
+
+The server supports the following environment variables:
+
+### **Required Variables**
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `PORT` | `3000` | HTTP server port |
+| `WS_PORT` | `8080` | WebSocket server port |
+| `REDIS_URL` | `redis://localhost:6379` | Redis connection URL |
+
+### **Optional Variables**
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `LOG_LEVEL` | `info` | Logging level (`error`, `warn`, `info`, `debug`) |
+| `CORS_ORIGIN` | `*` | CORS origins (comma-separated or `*` for all) |
+| `UV_THREADPOOL_SIZE` | `4` | Node.js thread pool size for better I/O performance |
+| `WS_VALIDATION_BATCH_SIZE` | `50` | WebSocket client validation batch size |
+| `ENABLE_DEMO_CHANNEL` | `true` | Create a public "demo" channel on startup |
+
+### **Example Configuration**
+```bash
+# Required
+PORT=3000
+WS_PORT=8080
+REDIS_URL=redis://localhost:6379
+
+# Optional
+LOG_LEVEL=info
+CORS_ORIGIN=http://localhost:3000,https://app.example.com
+UV_THREADPOOL_SIZE=32
+WS_VALIDATION_BATCH_SIZE=50
+ENABLE_DEMO_CHANNEL=false
+```
+
 ## Usage Example
 
 1. Generate a client ID:

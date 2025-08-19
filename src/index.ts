@@ -803,7 +803,17 @@ async function initializeDemoChannel(): Promise<void> {
   }
 }
 
-// Initialize demo channel on startup
-initializeDemoChannel().catch(error => {
-  logger.error("Error during demo channel initialization:", error);
-});
+// Initialize demo channel on startup (conditional based on environment variable)
+// Default to true for backward compatibility - users must explicitly set to "false" to disable
+const enableDemoChannel = process.env.ENABLE_DEMO_CHANNEL !== "false";
+if (enableDemoChannel) {
+  const reason = process.env.ENABLE_DEMO_CHANNEL === "true" 
+    ? "via ENABLE_DEMO_CHANNEL=true" 
+    : "(default behavior, set ENABLE_DEMO_CHANNEL=false to disable)";
+  logger.info(`Demo channel creation enabled ${reason}`);
+  initializeDemoChannel().catch(error => {
+    logger.error("Error during demo channel initialization:", error);
+  });
+} else {
+  logger.info("Demo channel creation disabled via ENABLE_DEMO_CHANNEL=false");
+}
