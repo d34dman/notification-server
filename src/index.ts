@@ -84,6 +84,8 @@ const allowedOrigins = parseCorsOrigins(process.env.CORS_ORIGIN || "*");
 // Create WebSocket server with CORS configuration
 const wss = new WebSocketServer({
   port: parseInt(process.env.WS_PORT || "8080", 10),
+  perMessageDeflate: false, // Disable compression to reduce CPU overhead
+  maxPayload: 100 * 1024, // 100KB max message size
   verifyClient: (info, callback) => {
     const origin = info.origin || info.req.headers.origin;
 
@@ -736,6 +738,9 @@ wss.on("connection", async (ws, req) => {
 process.on("SIGTERM", async () => {
   logger.info("SIGTERM received, shutting down gracefully");
 
+  // Cleanup WebSocket manager
+  wsManager.cleanup();
+  
   await redisClient.quit();
   httpServer.close(() => {
     logger.info("HTTP server closed");

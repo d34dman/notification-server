@@ -19,6 +19,8 @@ export class WebSocketManager {
   private readonly notificationService: NotificationService;
   private readonly subscriptionService: SubscriptionService;
   private readonly validationInterval: number = 5 * 60 * 1000; // 5 minutes
+  private validationTimer: NodeJS.Timeout | null = null;
+  private readonly VALIDATION_BATCH_SIZE = parseInt(process.env.WS_VALIDATION_BATCH_SIZE || "50"); // Process validations in larger batches for better performance
 
   constructor(
     redis: Redis,
@@ -26,11 +28,12 @@ export class WebSocketManager {
     notificationService: NotificationService,
     subscriptionService: SubscriptionService
   ) {
-    logger.debug("[WS] WebSocketManager initialized");
+    logger.debug(`[WS] WebSocketManager initialized with batch size: ${this.VALIDATION_BATCH_SIZE}`);
     this.redis = redis;
     this.accessControl = accessControl;
     this.notificationService = notificationService;
     this.subscriptionService = subscriptionService;
+    this.startGlobalValidationTimer();
   }
 
   /**
@@ -76,9 +79,6 @@ export class WebSocketManager {
 
       // Set up close handler
       ws.on("close", () => this.handleClientDisconnect(clientId));
-
-      // Set up periodic validation
-      this.setupValidationInterval(client);
     } catch (error) {
       logger.error(`Connection error: ${error}`);
       ws.close(4000, "Connection error");
@@ -86,31 +86,62 @@ export class WebSocketManager {
   }
 
   /**
-   * Sets up periodic validation for a client
-   * @param client WebSocket client
+   * Starts a global validation timer that processes all clients in batches
+   * This prevents the N timers problem and reduces Redis load
    */
-  private setupValidationInterval(client: WebSocketClient): void {
-    logger.debug("[WS] Setting up client validation interval");
-    const interval = setInterval(async () => {
-      try {
-        if (!this.clients.has(client.clientId)) {
-          clearInterval(interval);
-          return;
-        }
-
-        const isValid = await this.accessControl.validateClientId(client.clientId);
-        if (!isValid) {
-          logger.warn(`Client ID validation failed: ${client.clientId}`);
-          client.ws.close(4001, "Client ID validation failed");
-          this.handleClientDisconnect(client.clientId);
-          clearInterval(interval);
-        } else {
-          client.lastValidation = Date.now();
-        }
-      } catch (error) {
-        logger.error(`Validation error for client ${client.clientId}:`, error);
-      }
+  private startGlobalValidationTimer(): void {
+    logger.debug("[WS] Starting global validation timer");
+    this.validationTimer = setInterval(async () => {
+      await this.validateAllClients();
     }, this.validationInterval);
+  }
+
+  /**
+   * Validates all connected clients in batches to prevent overwhelming Redis
+   */
+  private async validateAllClients(): Promise<void> {
+    const clientIds = Array.from(this.clients.keys());
+    if (clientIds.length === 0) {
+      return;
+    }
+
+    logger.debug(`[WS] Validating ${clientIds.length} clients in batches`);
+
+    // Process clients in batches to avoid overwhelming Redis
+    for (let i = 0; i < clientIds.length; i += this.VALIDATION_BATCH_SIZE) {
+      const batch = clientIds.slice(i, i + this.VALIDATION_BATCH_SIZE);
+      
+      // Process batch with small delay to not overwhelm the event loop
+      await new Promise(resolve => setTimeout(resolve, 25));
+      
+      await Promise.allSettled(
+        batch.map(clientId => this.validateSingleClient(clientId))
+      );
+    }
+  }
+
+  /**
+   * Validates a single client
+   * @param clientId Client ID to validate
+   */
+  private async validateSingleClient(clientId: string): Promise<void> {
+    try {
+      const client = this.clients.get(clientId);
+      if (!client) {
+        return;
+      }
+
+      const isValid = await this.accessControl.validateClientId(clientId);
+      if (!isValid) {
+        logger.warn(`Client ID validation failed: ${clientId}`);
+        client.ws.close(4001, "Client ID validation failed");
+        this.handleClientDisconnect(clientId);
+      } else {
+        client.lastValidation = Date.now();
+      }
+    } catch (error) {
+      logger.error(`Validation error for client ${clientId}:`, error);
+    }
   }
 
   /**
@@ -376,6 +407,17 @@ export class WebSocketManager {
       }
     } catch (error) {
       logger.error(`Error broadcasting notification to channel ${channel}:`, error);
+    }
+  }
+
+  /**
+   * Cleanup method to stop validation timer
+   */
+  public cleanup(): void {
+    if (this.validationTimer) {
+      clearInterval(this.validationTimer);
+      this.validationTimer = null;
+      logger.debug("[WS] Global validation timer stopped");
     }
   }
 }
