@@ -695,6 +695,40 @@ app.delete("/api/clients/:clientId", async (req, res) => {
   }
 });
 
+/**
+ * WebSocket Connection Statistics
+ * 
+ * This endpoint provides real-time statistics about WebSocket connections
+ * for monitoring and debugging purposes.
+ * 
+ * @group Monitoring API
+ * @route GET /api/ws/stats
+ * @returns {object} 200 - Connection statistics object.
+ * @returns {object} 500 - The error object.
+ */
+app.get("/api/ws/stats", async (req, res) => {
+  logger.debug("[API] WebSocket stats request received");
+  try {
+    const stats = wsManager.getConnectionStats();
+    const memoryUsage = process.memoryUsage();
+    
+    res.json({
+      websocket: stats,
+      memory: {
+        rss: Math.round(memoryUsage.rss / 1024 / 1024), // MB
+        heapUsed: Math.round(memoryUsage.heapUsed / 1024 / 1024), // MB
+        heapTotal: Math.round(memoryUsage.heapTotal / 1024 / 1024), // MB
+        external: Math.round(memoryUsage.external / 1024 / 1024), // MB
+      },
+      uptime: Math.round(process.uptime()), // seconds
+      timestamp: new Date().toISOString(),
+    });
+  } catch (error) {
+    logger.error("Error getting WebSocket stats:", error);
+    res.status(500).json({ error: "Failed to get WebSocket statistics" });
+  }
+});
+
 // Error handling middleware
 app.use(errorHandler);
 
@@ -738,14 +772,22 @@ wss.on("connection", async (ws, req) => {
 process.on("SIGTERM", async () => {
   logger.info("SIGTERM received, shutting down gracefully");
 
-  // Cleanup WebSocket manager
-  wsManager.cleanup();
-  
-  await redisClient.quit();
-  httpServer.close(() => {
-    logger.info("HTTP server closed");
-    process.exit(0);
-  });
+  try {
+    // Cleanup WebSocket manager (now async)
+    await wsManager.cleanup();
+    
+    // Close Redis connection
+    await redisClient.quit();
+    
+    // Close HTTP server
+    httpServer.close(() => {
+      logger.info("HTTP server closed");
+      process.exit(0);
+    });
+  } catch (error) {
+    logger.error("Error during graceful shutdown:", error);
+    process.exit(1);
+  }
 });
 
 // Initialize demo channel
