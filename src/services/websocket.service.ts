@@ -337,28 +337,41 @@ export class WebSocketManager {
       const subscribers = await this.subscriptionService.getChannelSubscribers(channel);
       logger.debug(`[WS] Found subscribers for channel: ${subscribers.length}`);
       for (const clientId of subscribers) {
-        // Check if client still has access to the channel
-        const hasAccess = await this.accessControl.hasChannelAccess(clientId, channel);
-        if (!hasAccess) {
-          logger.debug("[WS] Unsubscribing client from channel");
-          // Remove client from subscribers if they no longer have access
-          await this.subscriptionService.unsubscribe(clientId, channel);
-          logger.warn(
-            `Removed client ${clientId} from channel ${channel} subscribers due to revoked access`
-          );
-          continue;
-        }
+        try {
+          // Check if client still has access to the channel
+          const hasAccess = await this.accessControl.hasChannelAccess(clientId, channel);
+          if (!hasAccess) {
+            logger.debug("[WS] Unsubscribing client from channel");
+            // Remove client from subscribers if they no longer have access
+            await this.subscriptionService.unsubscribe(clientId, channel);
+            logger.warn(
+              `Removed client ${clientId} from channel ${channel} subscribers due to revoked access`
+            );
+            continue;
+          }
 
-        const client = this.clients.get(clientId);
-        if (client && client.ws.readyState === WebSocket.OPEN) {
-          logger.debug(`[WS] Sending notification to client: ${clientId}`);
-          client.ws.send(
-            JSON.stringify({
-              type: "notification",
-              channel,
-              data: notification,
-            })
-          );
+          const client = this.clients.get(clientId);
+          if (client && client.ws.readyState === WebSocket.CLOSED) {
+            // In case client is not connected, we should remove it from list of clients.
+            // TODO: Check if this is ok to do so. Ensure reconnection is possible.
+            logger.debug(`[WS] Removing client ${clientId} from clients list because it is closed`);
+            this.clients.delete(clientId);
+          }
+          else if (client && client.ws.readyState === WebSocket.OPEN) {
+            logger.debug(`[WS] Sending notification to client: ${clientId}`);
+            client.ws.send(
+              JSON.stringify({
+                type: "notification",
+                channel,
+                data: notification,
+              })
+              );
+          }
+        } catch (error) {
+          logger.warn(`Error sending notification to client ${clientId}:`, error);
+          // Remove client from clients list
+          logger.debug(`[WS] Removing client ${clientId} from clients list`);
+          this.clients.delete(clientId);
         }
       }
     } catch (error) {
