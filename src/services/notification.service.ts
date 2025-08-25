@@ -2,14 +2,13 @@ import Redis from "ioredis";
 import { v4 as uuidv4 } from "uuid";
 import { logger } from "../utils/logger";
 import { NotificationMessage } from "../types";
+import { redisKeys } from "../utils/redis-keys";
 
 /**
  * Service for managing notifications using Redis
  */
 export class NotificationService {
   private readonly redis: Redis;
-  private readonly NOTIFICATION_PREFIX = "notification:";
-  private readonly SUBSCRIPTION_PREFIX = "subscription:";
 
   constructor(redis: Redis) {
     this.redis = redis;
@@ -19,7 +18,7 @@ export class NotificationService {
    * Store a notification in Redis
    */
   public async storeNotification(notification: NotificationMessage): Promise<void> {
-    const key = `${this.NOTIFICATION_PREFIX}${notification.channel}`;
+    const key = redisKeys.notification(notification.channel);
     try {
       await this.redis.lpush(key, JSON.stringify(notification));
       await this.redis.ltrim(key, 0, 999); // Keep last 1000 notifications
@@ -37,7 +36,7 @@ export class NotificationService {
     channel: string,
     limit: number = 10
   ): Promise<NotificationMessage[]> {
-    const key = `${this.NOTIFICATION_PREFIX}${channel}`;
+    const key = redisKeys.notification(channel);
     try {
       const notifications = await this.redis.lrange(key, 0, limit - 1);
       return notifications.map(n => JSON.parse(n));
@@ -51,7 +50,7 @@ export class NotificationService {
    * Store a client subscription
    */
   public async storeSubscription(clientId: string, channel: string): Promise<void> {
-    const key = `${this.SUBSCRIPTION_PREFIX}${clientId}`;
+    const key = redisKeys.clientSubscriptions(clientId);
     try {
       await this.redis.sadd(key, channel);
       logger.debug(`Stored subscription for client ${clientId} to channel ${channel}`);
@@ -65,7 +64,7 @@ export class NotificationService {
    * Remove a client subscription
    */
   public async removeSubscription(clientId: string, channel: string): Promise<void> {
-    const key = `${this.SUBSCRIPTION_PREFIX}${clientId}`;
+    const key = redisKeys.clientSubscriptions(clientId);
     try {
       await this.redis.srem(key, channel);
       logger.debug(`Removed subscription for client ${clientId} from channel ${channel}`);
@@ -79,7 +78,7 @@ export class NotificationService {
    * Get all channels a client is subscribed to
    */
   public async getClientSubscriptions(clientId: string): Promise<string[]> {
-    const key = `${this.SUBSCRIPTION_PREFIX}${clientId}`;
+    const key = redisKeys.clientSubscriptions(clientId);
     try {
       return await this.redis.smembers(key);
     } catch (error) {

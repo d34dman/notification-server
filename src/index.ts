@@ -13,6 +13,7 @@ import { SubscriptionService } from "./services/subscription.service";
 import { errorHandler } from "./middleware/error.middleware";
 import { validateEnv } from "./utils/env";
 import { AccessControlService } from "./services/access-control.service";
+import { redisKeys } from "./utils/redis-keys";
 
 // Import version info with fallback for development
 let versionInfo: {
@@ -518,7 +519,8 @@ app.post("/api/channels/:channel/access/:clientId", async (req, res) => {
     const allowedClientIds = JSON.parse(rules.allowedClientIds || "[]");
     if (!allowedClientIds.includes(clientId)) {
       allowedClientIds.push(clientId);
-      await redisClient.hset(`channel:${channel}:rules`, {
+      const key = redisKeys.channelRules(channel);
+      await redisClient.hset(key, {
         ...rules,
         allowedClientIds: JSON.stringify(allowedClientIds),
       });
@@ -621,7 +623,8 @@ app.delete("/api/channels/:channel", async (req, res) => {
     }
 
     // Check if channel exists
-    const exists = await redisClient.exists(`channel:${channel}:rules`);
+    const key = redisKeys.channelRules(channel);
+    const exists = await redisClient.exists(key);
     if (!exists) {
       return res.status(404).json({
         error: "Channel not found",
@@ -630,17 +633,21 @@ app.delete("/api/channels/:channel", async (req, res) => {
     }
 
     // Delete channel rules
-    await redisClient.del(`channel:${channel}:rules`);
+    await redisClient.del(key);
 
     // Delete all subscriptions for this channel
-    const subscribers = await redisClient.smembers(`subscription:${channel}`);
+    const subscriptionKey = redisKeys.subscription(channel);
+    const subscribers = await redisClient.smembers(subscriptionKey);
+    
     for (const clientId of subscribers) {
-      await redisClient.srem(`client-subscriptions:${clientId}`, channel);
+      const clientSubKey = redisKeys.clientSubscriptions(clientId);
+      await redisClient.srem(clientSubKey, channel);
     }
-    await redisClient.del(`subscription:${channel}`);
+    await redisClient.del(subscriptionKey);
 
     // Delete all notifications for this channel
-    await redisClient.del(`notification:${channel}`);
+    const notificationKey = redisKeys.notification(channel);
+    await redisClient.del(notificationKey);
 
     res.status(200).json({
       message: `Channel '${channel}' deleted successfully`,

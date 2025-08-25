@@ -1,6 +1,7 @@
 import { Redis } from "ioredis";
 import { logger } from "../utils/logger";
 import { randomUUID } from "node:crypto";
+import { redisKeys } from "../utils/redis-keys";
 
 /**
  * Service for managing client IDs and channel access control
@@ -26,7 +27,8 @@ export class AccessControlService {
    * @param clientId Client ID to delete
    */
   async deleteClient(clientId: string): Promise<void> {
-    await this.redis.del(`client:${clientId}`);
+    const key = redisKeys.client(clientId);
+    await this.redis.del(key);
   }
 
   /**
@@ -38,8 +40,9 @@ export class AccessControlService {
   async generateClientId(metadata: ClientMetadata = {}, providedId?: string): Promise<string> {
     const clientId = providedId || randomUUID();
     const metadataString = JSON.stringify(metadata);
+    const key = redisKeys.client(clientId);
 
-    await this.redis.set(`client:${clientId}`, metadataString, "EX", this.clientIdExpiration);
+    await this.redis.set(key, metadataString, "EX", this.clientIdExpiration);
 
     logger.info(`Generated new client ID: ${clientId}`);
     return clientId;
@@ -51,7 +54,8 @@ export class AccessControlService {
    * @returns Channel rules
    */
   public async getChannelRules(channel: string): Promise<any> {
-    const rules = await this.redis.hgetall(`channel:${channel}:rules`);
+    const key = redisKeys.channelRules(channel);
+    const rules = await this.redis.hgetall(key);
     return rules;
   }
 
@@ -60,9 +64,10 @@ export class AccessControlService {
    * @param clientId Client ID to refresh
    */
   public async refreshClientId(clientId: string): Promise<void> {
-    const exists = await this.redis.exists(`client:${clientId}`);
+    const key = redisKeys.client(clientId);
+    const exists = await this.redis.exists(key);
     if (exists === 1) {
-      await this.redis.expire(`client:${clientId}`, this.clientIdExpiration);
+      await this.redis.expire(key, this.clientIdExpiration);
       logger.info(`Refreshed client ID expiration: ${clientId}`);
     }
   }
@@ -73,7 +78,8 @@ export class AccessControlService {
    * @returns True if client ID is valid
    */
   public async validateClientId(clientId: string): Promise<boolean> {
-    const exists = await this.redis.exists(`client:${clientId}`);
+    const key = redisKeys.client(clientId);
+    const exists = await this.redis.exists(key);
     return exists === 1;
   }
 
@@ -83,7 +89,8 @@ export class AccessControlService {
    * @returns True if channel exists
    */
   public async validateChannel(channel: string): Promise<boolean> {
-    const exists = await this.redis.exists(`channel:${channel}:rules`);
+    const key = redisKeys.channelRules(channel);
+    const exists = await this.redis.exists(key);
     return exists === 1;
   }
 
@@ -110,10 +117,11 @@ export class AccessControlService {
 
     logger.debug("Creating channel with rules:", { channel, rules: channelRules });
 
-    await this.redis.hset(`channel:${channel}:rules`, channelRules);
+    const key = redisKeys.channelRules(channel);
+    await this.redis.hset(key, channelRules);
 
     // Verify the rules were stored correctly
-    const storedRules = await this.redis.hgetall(`channel:${channel}:rules`);
+    const storedRules = await this.redis.hgetall(key);
     logger.debug("Stored channel rules:", { channel, storedRules });
 
     logger.info(`Created new channel: ${channel} with rules: ${JSON.stringify(rules)}`);
@@ -129,7 +137,8 @@ export class AccessControlService {
     logger.debug("Checking channel access:", { clientId, channel });
 
     // Get channel rules
-    const rules = await this.redis.hgetall(`channel:${channel}:rules`);
+    const key = redisKeys.channelRules(channel);
+    const rules = await this.redis.hgetall(key);
     logger.debug("Retrieved channel rules:", { channel, rules });
 
     if (!rules) {
@@ -177,10 +186,13 @@ export class AccessControlService {
     const accessibleChannels: string[] = [];
 
     // Get all channel keys
-    const channelKeys = await this.redis.keys("channel:*:rules");
+    const pattern = redisKeys.allChannels() + ":rules";
+    const channelKeys = await this.redis.keys(pattern);
 
     for (const key of channelKeys) {
-      const channel = key.replace("channel:", "").replace(":rules", "");
+      // Extract channel name from prefixed key format: {prefix}:channel:{channel}:rules
+      const suffix = redisKeys.extractSuffix(key);
+      const channel = suffix.replace("channel:", "").replace(":rules", "");
       const rules = await this.redis.hgetall(key);
 
       if (!rules) continue;
@@ -211,7 +223,8 @@ export class AccessControlService {
    * @param channel Channel to revoke access from
    */
   public async revokeChannelAccess(clientId: string, channel: string): Promise<void> {
-    const rules = await this.redis.hgetall(`channel:${channel}:rules`);
+    const key = redisKeys.channelRules(channel);
+    const rules = await this.redis.hgetall(key);
     if (!rules) {
       throw new Error(`Channel ${channel} does not exist`);
     }
@@ -219,7 +232,7 @@ export class AccessControlService {
     const allowedClientIds = JSON.parse(rules.allowedClientIds || "[]");
     const updatedClientIds = allowedClientIds.filter((id: string) => id !== clientId);
 
-    await this.redis.hset(`channel:${channel}:rules`, {
+    await this.redis.hset(key, {
       allowedClientIds: JSON.stringify(updatedClientIds),
     });
 

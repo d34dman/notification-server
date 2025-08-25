@@ -1,13 +1,12 @@
 import Redis from "ioredis";
 import { logger } from "../utils/logger";
+import { redisKeys } from "../utils/redis-keys";
 
 /**
  * Service for managing channel subscriptions
  */
 export class SubscriptionService {
   private readonly redis: Redis;
-  private readonly SUBSCRIPTION_PREFIX = "subscription:";
-  private readonly CLIENT_SUBSCRIPTIONS_PREFIX = "client-subscriptions:";
 
   constructor(redis: Redis) {
     this.redis = redis;
@@ -19,9 +18,13 @@ export class SubscriptionService {
   public async subscribe(clientId: string, channel: string): Promise<void> {
     try {
       // Add channel to client's subscriptions
-      await this.redis.sadd(`${this.CLIENT_SUBSCRIPTIONS_PREFIX}${clientId}`, channel);
+      const clientKey = redisKeys.clientSubscriptions(clientId);
+      await this.redis.sadd(clientKey, channel);
+      
       // Add client to channel's subscribers
-      await this.redis.sadd(`${this.SUBSCRIPTION_PREFIX}${channel}`, clientId);
+      const channelKey = redisKeys.subscription(channel);
+      await this.redis.sadd(channelKey, clientId);
+      
       logger.info(`Client ${clientId} subscribed to channel ${channel}`);
     } catch (error) {
       logger.error(`Error subscribing client ${clientId} to channel ${channel}:`, error);
@@ -35,9 +38,13 @@ export class SubscriptionService {
   public async unsubscribe(clientId: string, channel: string): Promise<void> {
     try {
       // Remove channel from client's subscriptions
-      await this.redis.srem(`${this.CLIENT_SUBSCRIPTIONS_PREFIX}${clientId}`, channel);
+      const clientKey = redisKeys.clientSubscriptions(clientId);
+      await this.redis.srem(clientKey, channel);
+      
       // Remove client from channel's subscribers
-      await this.redis.srem(`${this.SUBSCRIPTION_PREFIX}${channel}`, clientId);
+      const channelKey = redisKeys.subscription(channel);
+      await this.redis.srem(channelKey, clientId);
+      
       logger.info(`Client ${clientId} unsubscribed from channel ${channel}`);
     } catch (error) {
       logger.error(`Error unsubscribing client ${clientId} from channel ${channel}:`, error);
@@ -50,7 +57,9 @@ export class SubscriptionService {
    */
   public async getClientSubscriptions(clientId: string): Promise<string[]> {
     try {
-      return await this.redis.smembers(`${this.CLIENT_SUBSCRIPTIONS_PREFIX}${clientId}`);
+      const key = redisKeys.clientSubscriptions(clientId);
+      const result = await this.redis.smembers(key);
+      return result;
     } catch (error) {
       logger.error(`Error getting subscriptions for client ${clientId}:`, error);
       throw error;
@@ -62,7 +71,9 @@ export class SubscriptionService {
    */
   public async getChannelSubscribers(channel: string): Promise<string[]> {
     try {
-      return await this.redis.smembers(`${this.SUBSCRIPTION_PREFIX}${channel}`);
+      const key = redisKeys.subscription(channel);
+      const result = await this.redis.smembers(key);
+      return result;
     } catch (error) {
       logger.error(`Error getting subscribers for channel ${channel}:`, error);
       throw error;
@@ -74,10 +85,8 @@ export class SubscriptionService {
    */
   public async isSubscribed(clientId: string, channel: string): Promise<boolean> {
     try {
-      const result = await this.redis.sismember(
-        `${this.CLIENT_SUBSCRIPTIONS_PREFIX}${clientId}`,
-        channel
-      );
+      const key = redisKeys.clientSubscriptions(clientId);
+      const result = await this.redis.sismember(key, channel);
       return result === 1;
     } catch (error) {
       logger.error(

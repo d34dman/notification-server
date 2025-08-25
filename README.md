@@ -205,6 +205,7 @@ The server supports the following environment variables:
 | `CORS_ORIGIN` | `*` | CORS origins (comma-separated or `*` for all) |
 | `UV_THREADPOOL_SIZE` | `4` | Node.js thread pool size for better I/O performance |
 | `WS_VALIDATION_BATCH_SIZE` | `50` | WebSocket client validation batch size |
+| `REDIS_KEY_PREFIX` | `notification-server` | Redis key prefix to avoid collisions in shared Redis instances |
 | `ENABLE_DEMO_CHANNEL` | `true` | Create a public "demo" channel on startup |
 
 ### **Example Configuration**
@@ -219,6 +220,7 @@ LOG_LEVEL=info
 CORS_ORIGIN=http://localhost:3000,https://app.example.com
 UV_THREADPOOL_SIZE=32
 WS_VALIDATION_BATCH_SIZE=50
+REDIS_KEY_PREFIX=my-notification-app
 ENABLE_DEMO_CHANNEL=false
 ```
 
