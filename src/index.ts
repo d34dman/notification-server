@@ -60,8 +60,10 @@ logger.level = process.env.LOG_LEVEL || "info";
 logger.debug(`[LOGGER] Log level set to: ${logger.level}`);
 
 // Log application version with commit hash
-logger.info(`🚀 Starting ${versionInfo.name} v${versionInfo.version} (${versionInfo.shortCommitHash})`);
-logger.debug(`[VERSION] Build time: ${versionInfo.buildTime}`);
+logger.info(`🚀 Starting ${versionInfo.name}`);
+logger.info(`Version: ${versionInfo.version} (${versionInfo.shortCommitHash})`);
+logger.info(`Commit hash: ${versionInfo.commitHash}`);
+logger.info(`Build time: ${versionInfo.buildTime}`);
 
 // Create Express app
 const app = express();
@@ -729,6 +731,10 @@ app.get("/api/ws/stats", async (req, res) => {
       },
       uptime: Math.round(process.uptime()), // seconds
       timestamp: new Date().toISOString(),
+      units: {
+        memory: "MB",
+        uptime: "s",
+      },
     });
   } catch (error) {
     logger.error("Error getting WebSocket stats:", error);
