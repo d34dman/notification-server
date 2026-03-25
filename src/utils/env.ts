@@ -17,4 +17,9 @@ export function validateEnv(): void {
   }
 
   logger.debug("Environment variables validated successfully");
+
+  // Warn about missing API key
+  if (!process.env.API_KEY) {
+    logger.warn("[AUTH] API_KEY not set — HTTP API endpoints are unprotected");
+  }
 }

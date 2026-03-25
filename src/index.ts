@@ -11,9 +11,11 @@ import { NotificationService } from "./services/notification.service";
 import { WebSocketManager } from "./services/websocket.service";
 import { SubscriptionService } from "./services/subscription.service";
 import { errorHandler } from "./middleware/error.middleware";
+import { apiKeyAuth } from "./middleware/auth.middleware";
 import { validateEnv } from "./utils/env";
 import { AccessControlService } from "./services/access-control.service";
 import { redisKeys } from "./utils/redis-keys";
+import { isValidChannelName, isValidClientId } from "./utils/validation";
 
 // Import version info with fallback for development
 let versionInfo: {
@@ -141,19 +143,50 @@ app.use(
 app.use(
   cors({
     origin: allowedOrigins,
-    methods: ["GET", "POST"],
-    allowedHeaders: ["Content-Type"],
+    methods: ["GET", "POST", "DELETE"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-API-Key"],
     credentials: true,
   })
 );
 
 app.use(express.json());
 
-// Routes
+// Unauthenticated monitoring endpoints (health checks, stats)
 app.get("/api/health", (req, res) => {
   logger.debug("[API] Health check requested");
   res.status(200).json({ status: "ok", timestamp: new Date().toISOString() });
 });
+
+app.get("/api/ws/stats", async (req, res) => {
+  logger.debug("[API] WebSocket stats request received");
+  try {
+    const stats = wsManager.getConnectionStats();
+    const memoryUsage = process.memoryUsage();
+
+    res.json({
+      websocket: stats,
+      memory: {
+        rss: Math.round(memoryUsage.rss / 1024 / 1024), // MB
+        heapUsed: Math.round(memoryUsage.heapUsed / 1024 / 1024), // MB
+        heapTotal: Math.round(memoryUsage.heapTotal / 1024 / 1024), // MB
+        external: Math.round(memoryUsage.external / 1024 / 1024), // MB
+      },
+      uptime: Math.round(process.uptime()), // seconds
+      timestamp: new Date().toISOString(),
+      units: {
+        memory: "MB",
+        uptime: "s",
+      },
+    });
+  } catch (error) {
+    logger.error("Error getting WebSocket stats:", error);
+    res.status(500).json({ error: "Failed to get WebSocket statistics" });
+  }
+});
+
+// Authenticated API router — all routes below require API key when API_KEY is set
+const apiRouter = express.Router();
+apiRouter.use(apiKeyAuth);
 
 /**
  * Notification Service
@@ -167,13 +200,18 @@ app.get("/api/health", (req, res) => {
  * @returns {object} 200 - The notification object.
  * @returns {object} 400 - The error object.
  */
-app.post("/api/notifications", async (req, res) => {
+apiRouter.post("/notifications", async (req, res) => {
   logger.debug("[API] New notification request received");
   try {
     const { channel, message } = req.body;
 
     if (!channel || !message) {
       return res.status(400).json({ error: "Channel and message are required" });
+    }
+
+    const channelCheck = isValidChannelName(channel);
+    if (!channelCheck.valid) {
+      return res.status(400).json({ error: channelCheck.error });
     }
 
     // Check if channel exists
@@ -214,10 +252,14 @@ app.post("/api/notifications", async (req, res) => {
  * @returns {object} 200 - The notifications object.
  * @returns {object} 400 - The error object.
  */
-app.get("/api/notifications/:channel", async (req, res) => {
+apiRouter.get("/notifications/:channel", async (req, res) => {
   logger.debug(`[API] Get notifications request for channel: ${req.params.channel}`);
   try {
     const { channel } = req.params;
+    const channelCheck = isValidChannelName(channel);
+    if (!channelCheck.valid) {
+      return res.status(400).json({ error: channelCheck.error });
+    }
     const { limit = 10 } = req.query;
     // First check if the channel exists
     const exists = await accessControl.validateChannel(channel);
@@ -246,18 +288,29 @@ app.get("/api/notifications/:channel", async (req, res) => {
  * @returns {object} 200 - The message object.
  * @returns {object} 400 - The error object.
  */
-app.post("/api/channels/:channel/subscribe", async (req, res) => {
+apiRouter.post("/channels/:channel/subscribe", async (req, res) => {
   logger.debug(`[API] Subscribe request for channel: ${req.params.channel}`);
   const { channel } = req.params;
   const { clientId } = req.body;
-  // First check if the channel exists
-  const exists = await accessControl.validateChannel(channel);
-  if (!exists) {
-    return res.status(404).json({ error: "Channel not found" });
+
+  const channelCheck = isValidChannelName(channel);
+  if (!channelCheck.valid) {
+    return res.status(400).json({ error: channelCheck.error });
   }
 
   if (!clientId) {
     return res.status(400).json({ error: "Client ID is required" });
+  }
+
+  const clientCheck = isValidClientId(clientId);
+  if (!clientCheck.valid) {
+    return res.status(400).json({ error: clientCheck.error });
+  }
+
+  // First check if the channel exists
+  const exists = await accessControl.validateChannel(channel);
+  if (!exists) {
+    return res.status(404).json({ error: "Channel not found" });
   }
 
   try {
@@ -281,13 +334,23 @@ app.post("/api/channels/:channel/subscribe", async (req, res) => {
  * @returns {object} 200 - The message object.
  * @returns {object} 400 - The error object.
  */
-app.post("/api/channels/:channel/unsubscribe", async (req, res) => {
+apiRouter.post("/channels/:channel/unsubscribe", async (req, res) => {
   logger.debug(`[API] Unsubscribe request for channel: ${req.params.channel}`);
   const { channel } = req.params;
   const { clientId } = req.body;
 
+  const channelCheck = isValidChannelName(channel);
+  if (!channelCheck.valid) {
+    return res.status(400).json({ error: channelCheck.error });
+  }
+
   if (!clientId) {
     return res.status(400).json({ error: "Client ID is required" });
+  }
+
+  const clientCheck = isValidClientId(clientId);
+  if (!clientCheck.valid) {
+    return res.status(400).json({ error: clientCheck.error });
   }
 
   try {
@@ -310,9 +373,14 @@ app.post("/api/channels/:channel/unsubscribe", async (req, res) => {
  * @returns {object} 200 - The subscriptions object.
  * @returns {object} 400 - The error object.
  */
-app.get("/api/clients/:clientId/subscriptions", async (req, res) => {
+apiRouter.get("/clients/:clientId/subscriptions", async (req, res) => {
   logger.debug(`[API] Get subscriptions request for client: ${req.params.clientId}`);
   const { clientId } = req.params;
+
+  const clientCheck = isValidClientId(clientId);
+  if (!clientCheck.valid) {
+    return res.status(400).json({ error: clientCheck.error });
+  }
 
   try {
     const subscriptions = await subscriptionService.getClientSubscriptions(clientId);
@@ -334,9 +402,14 @@ app.get("/api/clients/:clientId/subscriptions", async (req, res) => {
  * @returns {object} 200 - The subscribers object.
  * @returns {object} 400 - The error object.
  */
-app.get("/api/channels/:channel/subscribers", async (req, res) => {
+apiRouter.get("/channels/:channel/subscribers", async (req, res) => {
   logger.debug(`[API] Get subscribers request for channel: ${req.params.channel}`);
   const { channel } = req.params;
+
+  const channelCheck = isValidChannelName(channel);
+  if (!channelCheck.valid) {
+    return res.status(400).json({ error: channelCheck.error });
+  }
 
   try {
     const subscribers = await subscriptionService.getChannelSubscribers(channel);
@@ -359,11 +432,20 @@ app.get("/api/channels/:channel/subscribers", async (req, res) => {
  * @returns {object} 200 - The subscription status object.
  * @returns {object} 400 - The error object.
  */
-app.get("/api/clients/:clientId/channels/:channel", async (req, res) => {
+apiRouter.get("/clients/:clientId/channels/:channel", async (req, res) => {
   logger.debug(
     `[API] Check access request for client: ${req.params.clientId}, channel: ${req.params.channel}`
   );
   const { clientId, channel } = req.params;
+
+  const clientCheck = isValidClientId(clientId);
+  if (!clientCheck.valid) {
+    return res.status(400).json({ error: clientCheck.error });
+  }
+  const channelCheck = isValidChannelName(channel);
+  if (!channelCheck.valid) {
+    return res.status(400).json({ error: channelCheck.error });
+  }
 
   try {
     const isSubscribed = await subscriptionService.isSubscribed(clientId, channel);
@@ -385,12 +467,20 @@ app.get("/api/clients/:clientId/channels/:channel", async (req, res) => {
  * @returns {object} 200 - The client ID object.
  * @returns {object} 400 - The error object.
  */
-app.post("/api/clients", async (req, res) => {
+apiRouter.post("/clients", async (req, res) => {
   logger.debug("[API] Create client request received");
   try {
     const { clientId, metadata } = req.body;
 
-    // If clientId is provided, validate it
+    // Validate client ID format if provided
+    if (clientId) {
+      const clientCheck = isValidClientId(clientId);
+      if (!clientCheck.valid) {
+        return res.status(400).json({ error: clientCheck.error });
+      }
+    }
+
+    // If clientId is provided, validate it exists in Redis
     if (clientId) {
       const isValid = await accessControl.validateClientId(clientId);
       if (isValid) {
@@ -410,7 +500,7 @@ app.post("/api/clients", async (req, res) => {
       message: "New client ID generated",
     });
   } catch (error) {
-    console.error("Error in client ID generation:", error);
+    logger.error("Error in client ID generation:", error);
     res.status(500).json({
       error: "Failed to generate client ID",
       message: error instanceof Error ? error.message : "Unknown error",
@@ -429,10 +519,14 @@ app.post("/api/clients", async (req, res) => {
  * @returns {object} 200 - The validation status object.
  * @returns {object} 400 - The error object.
  */
-app.get("/api/clients/:clientId", async (req, res) => {
+apiRouter.get("/clients/:clientId", async (req, res) => {
   logger.debug(`[API] Get client request for ID: ${req.params.clientId}`);
   try {
     const { clientId } = req.params;
+    const clientCheck = isValidClientId(clientId);
+    if (!clientCheck.valid) {
+      return res.status(400).json({ error: clientCheck.error });
+    }
     const isValid = await accessControl.validateClientId(clientId);
     if (!isValid) {
       return res.status(400).json({ error: "Invalid client ID" });
@@ -458,13 +552,18 @@ app.get("/api/clients/:clientId", async (req, res) => {
  * @returns {object} 201 - The channel object.
  * @returns {object} 400 - The error object.
  */
-app.post("/api/channels", async (req, res) => {
+apiRouter.post("/channels", async (req, res) => {
   logger.debug("[API] Create channel request received");
   try {
     const { channel, rules } = req.body;
 
     if (!channel) {
       return res.status(400).json({ error: "Channel name is required" });
+    }
+
+    const channelCheck = isValidChannelName(channel);
+    if (!channelCheck.valid) {
+      return res.status(400).json({ error: channelCheck.error });
     }
 
     // Check if channel exists
@@ -496,12 +595,21 @@ app.post("/api/channels", async (req, res) => {
  * @returns {object} 200 - The message object.
  * @returns {object} 400 - The error object.
  */
-app.post("/api/channels/:channel/access/:clientId", async (req, res) => {
+apiRouter.post("/channels/:channel/access/:clientId", async (req, res) => {
   logger.debug(
     `[API] Channel access request received for channel: ${req.params.channel}, client: ${req.params.clientId}`
   );
   try {
     const { channel, clientId } = req.params;
+
+    const channelCheck = isValidChannelName(channel);
+    if (!channelCheck.valid) {
+      return res.status(400).json({ error: channelCheck.error });
+    }
+    const clientCheck = isValidClientId(clientId);
+    if (!clientCheck.valid) {
+      return res.status(400).json({ error: clientCheck.error });
+    }
 
     // First check if the channel exists
     const exists = await accessControl.validateChannel(channel);
@@ -513,7 +621,7 @@ app.post("/api/channels/:channel/access/:clientId", async (req, res) => {
     const rules = await accessControl.getChannelRules(channel);
 
     // Return 400 for public channels
-    if (rules.isPublic == "1") {
+    if (rules.isPublic === "1") {
       return res.status(400).json({ error: "Public channel" });
     }
 
@@ -550,10 +658,19 @@ app.post("/api/channels/:channel/access/:clientId", async (req, res) => {
  * @returns {object} 200 - The message object.
  * @returns {object} 400 - The error object.
  */
-app.delete("/api/channels/:channel/access/:clientId", async (req, res) => {
+apiRouter.delete("/channels/:channel/access/:clientId", async (req, res) => {
   logger.debug(`[API] Channel deletion request received for channel: ${req.params.channel}`);
   try {
     const { channel, clientId } = req.params;
+
+    const channelCheck = isValidChannelName(channel);
+    if (!channelCheck.valid) {
+      return res.status(400).json({ error: channelCheck.error });
+    }
+    const clientCheck = isValidClientId(clientId);
+    if (!clientCheck.valid) {
+      return res.status(400).json({ error: clientCheck.error });
+    }
 
     // First check if the channel exists
     const exists = await accessControl.validateChannel(channel);
@@ -565,7 +682,7 @@ app.delete("/api/channels/:channel/access/:clientId", async (req, res) => {
     const rules = await accessControl.getChannelRules(channel);
 
     // Return 400 for public channels
-    if (rules.isPublic == "1") {
+    if (rules.isPublic === "1") {
       return res.status(400).json({ error: "Public channel" });
     }
     await accessControl.revokeChannelAccess(clientId, channel);
@@ -576,52 +693,60 @@ app.delete("/api/channels/:channel/access/:clientId", async (req, res) => {
   }
 });
 
-/**
- * Access Control Service
- *
- * This endpoint is used to create a private channel.
- *
- * @group Server API
- * @route POST /api/test/private-channel
- * @param {string} req.body.clientId - The client ID to create the private channel for.
- * @returns {object} 200 - The message object.
- * @returns {object} 400 - The error object.
- */
-app.post("/api/test/private-channel", async (req, res) => {
-  logger.debug("[API] Test private channel request received");
-  try {
-    const { clientId } = req.body;
+// Test endpoint — only available in non-production environments
+if (process.env.NODE_ENV !== "production") {
+  /**
+   * Access Control Service
+   *
+   * This endpoint is used to create a private channel.
+   *
+   * @group Server API
+   * @route POST /api/test/private-channel
+   * @param {string} req.body.clientId - The client ID to create the private channel for.
+   * @returns {object} 200 - The message object.
+   * @returns {object} 400 - The error object.
+   */
+  apiRouter.post("/test/private-channel", async (req, res) => {
+    logger.debug("[API] Test private channel request received");
+    try {
+      const { clientId } = req.body;
 
-    if (!clientId) {
-      return res.status(400).json({ error: "Client ID is required" });
+      if (!clientId) {
+        return res.status(400).json({ error: "Client ID is required" });
+      }
+
+      // Create private channel
+      await accessControl.createChannel("private", {
+        isPublic: false,
+        allowedClientIds: [clientId],
+        maxSubscribers: 100,
+      });
+
+      res.json({
+        message: "Private channel created",
+        channel: "private",
+        clientId,
+      });
+    } catch (error) {
+      logger.error("Error creating private channel:", error);
+      res.status(500).json({ error: "Failed to create private channel" });
     }
-
-    // Create private channel
-    await accessControl.createChannel("private", {
-      isPublic: false,
-      allowedClientIds: [clientId],
-      maxSubscribers: 100,
-    });
-
-    res.json({
-      message: "Private channel created",
-      channel: "private",
-      clientId,
-    });
-  } catch (error) {
-    logger.error("Error creating private channel:", error);
-    res.status(500).json({ error: "Failed to create private channel" });
-  }
-});
+  });
+}
 
 // Delete channel endpoint
-app.delete("/api/channels/:channel", async (req, res) => {
+apiRouter.delete("/channels/:channel", async (req, res) => {
   logger.debug(`[API] Channel deletion request received for channel: ${req.params.channel}`);
   try {
     const { channel } = req.params;
 
     if (!channel) {
       return res.status(400).json({ error: "Channel name is required" });
+    }
+
+    const channelCheck = isValidChannelName(channel);
+    if (!channelCheck.valid) {
+      return res.status(400).json({ error: channelCheck.error });
     }
 
     // Check if channel exists
@@ -637,13 +762,16 @@ app.delete("/api/channels/:channel", async (req, res) => {
     // Delete channel rules
     await redisClient.del(key);
 
-    // Delete all subscriptions for this channel
+    // Delete all subscriptions for this channel using pipeline
     const subscriptionKey = redisKeys.subscription(channel);
     const subscribers = await redisClient.smembers(subscriptionKey);
-    
-    for (const clientId of subscribers) {
-      const clientSubKey = redisKeys.clientSubscriptions(clientId);
-      await redisClient.srem(clientSubKey, channel);
+
+    if (subscribers.length > 0) {
+      const pipeline = redisClient.pipeline();
+      for (const clientId of subscribers) {
+        pipeline.srem(redisKeys.clientSubscriptions(clientId), channel);
+      }
+      await pipeline.exec();
     }
     await redisClient.del(subscriptionKey);
 
@@ -662,10 +790,14 @@ app.delete("/api/channels/:channel", async (req, res) => {
 });
 
 // Client Management
-app.delete("/api/clients/:clientId", async (req, res) => {
+apiRouter.delete("/clients/:clientId", async (req, res) => {
   logger.debug(`[API] Delete client request for ID: ${req.params.clientId}`);
   try {
     const { clientId } = req.params;
+    const clientCheck = isValidClientId(clientId);
+    if (!clientCheck.valid) {
+      return res.status(400).json({ error: clientCheck.error });
+    }
     // Check if client exists
     const exists = await accessControl.validateClientId(clientId);
     if (!exists) {
@@ -677,17 +809,15 @@ app.delete("/api/clients/:clientId", async (req, res) => {
 
     // Get all channels the client is subscribed to
     const accessibleChannels = await accessControl.getAccessibleChannels(clientId);
-    // Remove client from all channel subscriber lists
-    for (const channel of accessibleChannels) {
-      await accessControl.revokeChannelAccess(clientId, channel);
-    }
+    // Remove client from all channel subscriber lists in parallel
+    await Promise.all(
+      accessibleChannels.map(ch => accessControl.revokeChannelAccess(clientId, ch))
+    );
 
     // Get all channels the client is subscribed to
     const subscribedChannels = await subscriptionService.getClientSubscriptions(clientId);
-    // Remove client from all channel subscriber lists
-    for (const channel of subscribedChannels) {
-      await subscriptionService.unsubscribe(clientId, channel);
-    }
+    // Remove client from all channel subscriber lists in parallel
+    await Promise.all(subscribedChannels.map(ch => subscriptionService.unsubscribe(clientId, ch)));
 
     // Delete client data
     await accessControl.deleteClient(clientId);
@@ -704,43 +834,8 @@ app.delete("/api/clients/:clientId", async (req, res) => {
   }
 });
 
-/**
- * WebSocket Connection Statistics
- * 
- * This endpoint provides real-time statistics about WebSocket connections
- * for monitoring and debugging purposes.
- * 
- * @group Monitoring API
- * @route GET /api/ws/stats
- * @returns {object} 200 - Connection statistics object.
- * @returns {object} 500 - The error object.
- */
-app.get("/api/ws/stats", async (req, res) => {
-  logger.debug("[API] WebSocket stats request received");
-  try {
-    const stats = wsManager.getConnectionStats();
-    const memoryUsage = process.memoryUsage();
-    
-    res.json({
-      websocket: stats,
-      memory: {
-        rss: Math.round(memoryUsage.rss / 1024 / 1024), // MB
-        heapUsed: Math.round(memoryUsage.heapUsed / 1024 / 1024), // MB
-        heapTotal: Math.round(memoryUsage.heapTotal / 1024 / 1024), // MB
-        external: Math.round(memoryUsage.external / 1024 / 1024), // MB
-      },
-      uptime: Math.round(process.uptime()), // seconds
-      timestamp: new Date().toISOString(),
-      units: {
-        memory: "MB",
-        uptime: "s",
-      },
-    });
-  } catch (error) {
-    logger.error("Error getting WebSocket stats:", error);
-    res.status(500).json({ error: "Failed to get WebSocket statistics" });
-  }
-});
+// Mount authenticated API router
+app.use("/api", apiRouter);
 
 // Error handling middleware
 app.use(errorHandler);
@@ -788,10 +883,10 @@ process.on("SIGTERM", async () => {
   try {
     // Cleanup WebSocket manager (now async)
     await wsManager.cleanup();
-    
+
     // Close Redis connection
     await redisClient.quit();
-    
+
     // Close HTTP server
     httpServer.close(() => {
       logger.info("HTTP server closed");
@@ -820,9 +915,10 @@ async function initializeDemoChannel(): Promise<void> {
 // Default to true for backward compatibility - users must explicitly set to "false" to disable
 const enableDemoChannel = process.env.ENABLE_DEMO_CHANNEL !== "false";
 if (enableDemoChannel) {
-  const reason = process.env.ENABLE_DEMO_CHANNEL === "true" 
-    ? "via ENABLE_DEMO_CHANNEL=true" 
-    : "(default behavior, set ENABLE_DEMO_CHANNEL=false to disable)";
+  const reason =
+    process.env.ENABLE_DEMO_CHANNEL === "true"
+      ? "via ENABLE_DEMO_CHANNEL=true"
+      : "(default behavior, set ENABLE_DEMO_CHANNEL=false to disable)";
   logger.debug(`Demo channel creation enabled ${reason}`);
   initializeDemoChannel().catch(error => {
     logger.error("Error during demo channel initialization:", error);
