@@ -14,6 +14,7 @@ interface WebSocketClient {
 
 export class WebSocketManager {
   private clients: Map<string, WebSocketClient> = new Map();
+  private wsToClientId: Map<WebSocket, string> = new Map();
   private readonly redis: Redis;
   private readonly accessControl: AccessControlService;
   private readonly notificationService: NotificationService;
@@ -28,7 +29,9 @@ export class WebSocketManager {
     notificationService: NotificationService,
     subscriptionService: SubscriptionService
   ) {
-    logger.debug(`[WS] WebSocketManager initialized with batch size: ${this.VALIDATION_BATCH_SIZE}`);
+    logger.debug(
+      `[WS] WebSocketManager initialized with batch size: ${this.VALIDATION_BATCH_SIZE}`
+    );
     this.redis = redis;
     this.accessControl = accessControl;
     this.notificationService = notificationService;
@@ -61,6 +64,7 @@ export class WebSocketManager {
       if (existingClient) {
         logger.warn(`Client ${clientId} already connected, closing existing connection`);
         existingClient.ws.close(4002, "Duplicate connection");
+        this.wsToClientId.delete(existingClient.ws);
         this.clients.delete(clientId);
       }
 
@@ -74,6 +78,7 @@ export class WebSocketManager {
 
       // Store client
       this.clients.set(clientId, client);
+      this.wsToClientId.set(ws, clientId);
 
       // Send connection confirmation
       ws.send(
@@ -91,7 +96,9 @@ export class WebSocketManager {
 
       // Set up close handler with proper error handling
       ws.on("close", (code: number, reason: Buffer) => {
-        logger.debug(`[WS] WebSocket closed for client ${clientId} with code ${code}: ${reason.toString()}`);
+        logger.debug(
+          `[WS] WebSocket closed for client ${clientId} with code ${code}: ${reason.toString()}`
+        );
         this.handleClientDisconnect(clientId);
       });
 
@@ -131,15 +138,17 @@ export class WebSocketManager {
       return;
     }
 
-    logger.debug(`[WS] Validating ${clientIds.length} clients in batches of ${this.VALIDATION_BATCH_SIZE}`);
+    logger.debug(
+      `[WS] Validating ${clientIds.length} clients in batches of ${this.VALIDATION_BATCH_SIZE}`
+    );
 
     // Process clients in batches to avoid overwhelming Redis
     for (let i = 0; i < clientIds.length; i += this.VALIDATION_BATCH_SIZE) {
       const batch = clientIds.slice(i, i + this.VALIDATION_BATCH_SIZE);
-      
+
       // Process batch with small delay to not overwhelm the event loop
       await new Promise(resolve => setTimeout(resolve, 25));
-      
+
       // Use Promise.allSettled to ensure one failed validation doesn't stop others
       const results = await Promise.allSettled(
         batch.map(clientId => this.validateSingleClient(clientId))
@@ -152,7 +161,7 @@ export class WebSocketManager {
         }
       });
     }
-    
+
     logger.debug(`[WS] Validation cycle completed for ${clientIds.length} clients`);
   }
 
@@ -370,8 +379,10 @@ export class WebSocketManager {
     try {
       // Unsubscribe from all channels using subscription service
       const channelsToUnsubscribe = Array.from(client.subscribedChannels);
-      logger.debug(`[WS] Unsubscribing client ${clientId} from ${channelsToUnsubscribe.length} channels`);
-      
+      logger.debug(
+        `[WS] Unsubscribing client ${clientId} from ${channelsToUnsubscribe.length} channels`
+      );
+
       for (const channel of channelsToUnsubscribe) {
         try {
           await this.subscriptionService.unsubscribe(clientId, channel);
@@ -390,11 +401,13 @@ export class WebSocketManager {
       }
 
       // Remove client from local state
+      this.wsToClientId.delete(client.ws);
       this.clients.delete(clientId);
       logger.debug(`Client disconnected and cleaned up: ${clientId}`);
     } catch (error) {
       logger.error(`Error handling client disconnect for ${clientId}:`, error);
       // Force cleanup even if there's an error
+      if (client) this.wsToClientId.delete(client.ws);
       this.clients.delete(clientId);
     }
   }
@@ -406,12 +419,8 @@ export class WebSocketManager {
    */
   private getClientByWebSocket(ws: WebSocket): WebSocketClient | undefined {
     logger.debug("[WS] Retrieving client by WebSocket");
-    for (const client of this.clients.values()) {
-      if (client.ws === ws) {
-        return client;
-      }
-    }
-    return undefined;
+    const clientId = this.wsToClientId.get(ws);
+    return clientId ? this.clients.get(clientId) : undefined;
   }
 
   /**
@@ -424,8 +433,7 @@ export class WebSocketManager {
     try {
       const subscribers = await this.subscriptionService.getChannelSubscribers(channel);
       logger.debug(`[WS] Found subscribers for channel: ${subscribers.length}`);
-      let totalClients = subscribers.length;
-      let failedClients = 0;
+      const totalClients = subscribers.length;
       let successClients = 0;
       for (const clientId of subscribers) {
         try {
@@ -443,7 +451,6 @@ export class WebSocketManager {
 
           const client = this.clients.get(clientId);
           if (!client) {
-            failedClients++;
             // Client not found locally — skip rather than unsubscribe,
             // giving the client a chance to reconnect
             continue;
@@ -479,7 +486,9 @@ export class WebSocketManager {
           this.clients.delete(clientId);
         }
       }
-      logger.debug(`[WS] Broadcasting notification to channel ${channel} completed for ${successClients} clients out of ${totalClients} total clients`);
+      logger.debug(
+        `[WS] Broadcasting notification to channel ${channel} completed for ${successClients} clients out of ${totalClients} total clients`
+      );
     } catch (error) {
       logger.error(`Error broadcasting notification to channel ${channel}:`, error);
     }
@@ -490,7 +499,7 @@ export class WebSocketManager {
    */
   public async cleanup(): Promise<void> {
     logger.debug("[WS] Starting WebSocket manager cleanup");
-    
+
     // Stop the validation timer first
     if (this.validationTimer) {
       clearInterval(this.validationTimer);
@@ -501,7 +510,7 @@ export class WebSocketManager {
     // Close all client connections
     const clientIds = Array.from(this.clients.keys());
     logger.debug(`[WS] Cleaning up ${clientIds.length} active connections`);
-    
+
     for (const clientId of clientIds) {
       try {
         await this.handleClientDisconnect(clientId);
@@ -510,8 +519,9 @@ export class WebSocketManager {
       }
     }
 
-    // Clear the clients map completely
+    // Clear the clients maps completely
     this.clients.clear();
+    this.wsToClientId.clear();
     logger.debug("[WS] WebSocket manager cleanup completed");
   }
 

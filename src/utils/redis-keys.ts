@@ -1,6 +1,6 @@
 /**
  * Centralized Redis key management with configurable prefix
- * 
+ *
  * This utility provides a consistent way to generate Redis keys with a configurable
  * prefix to avoid collisions when sharing Redis instances across multiple projects.
  */
@@ -115,4 +115,3 @@ export class RedisKeyManager {
 
 // Export a singleton instance
 export const redisKeys = new RedisKeyManager();
-
