@@ -4,13 +4,19 @@ services:
       context: .
       dockerfile: Dockerfile
     ports:
-      - "3000:3000"
-      - "8080:8080"
+      - "3001:3000"
+      - "8081:8080"
     environment:
       - PORT=3000
       - WS_PORT=8080
       - REDIS_URL=redis://redis:6379
-      - LOG_LEVEL=warn
+      - LOG_LEVEL=error
+      - UV_THREADPOOL_SIZE=32
+      - WS_VALIDATION_BATCH_SIZE=50
+      - REDIS_KEY_PREFIX=ns
+      - ENABLE_DEMO_CHANNEL=false
+      # ENABLE_DEMO_CHANNEL=true  # Default behavior, uncomment to explicitly enable
+      # ENABLE_DEMO_CHANNEL=false # Uncomment to disable demo channel
     depends_on:
       redis:
         condition: service_healthy
@@ -43,7 +49,6 @@ services:
 networks:
   notification-network:
     driver: bridge
-    internal: true
 
 volumes:
   redis-data:
