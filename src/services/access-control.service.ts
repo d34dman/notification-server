@@ -12,14 +12,63 @@ interface ClientMetadata {
   [key: string]: unknown;
 }
 
+// Detect nested quantifiers that can cause catastrophic backtracking (ReDoS)
+const NESTED_QUANTIFIER_RE = /(\+|\*|\?)\)(\+|\*|\?)|\(\?[^)]*(\+|\*)\)(\+|\*)/;
+
 export class AccessControlService {
   private readonly redis: Redis;
   private readonly clientIdExpiration: number;
+  private readonly accessCache: Map<string, { result: boolean; timestamp: number }> = new Map();
+  private readonly cacheTTL: number;
 
   constructor(redis: Redis, clientIdExpiration: number = 7 * 24 * 60 * 60) {
     // Default 7 days
     this.redis = redis;
     this.clientIdExpiration = clientIdExpiration;
+    this.cacheTTL = parseInt(process.env.ACCESS_CACHE_TTL || "30") * 1000; // default 30s
+  }
+
+  /**
+   * Validates that a regex pattern is safe to execute (no ReDoS risk)
+   */
+  private isSafeRegex(pattern: string): boolean {
+    if (pattern.length > 256) {
+      logger.warn(
+        `[ACL] Rejected regex pattern exceeding 256 chars: ${pattern.substring(0, 50)}...`
+      );
+      return false;
+    }
+
+    if (NESTED_QUANTIFIER_RE.test(pattern)) {
+      logger.warn(`[ACL] Rejected regex pattern with nested quantifiers: ${pattern}`);
+      return false;
+    }
+
+    // Verify the pattern is valid regex syntax
+    try {
+      new RegExp(pattern);
+    } catch {
+      logger.warn(`[ACL] Rejected invalid regex pattern: ${pattern}`);
+      return false;
+    }
+
+    return true;
+  }
+
+  /**
+   * Safely tests a regex pattern against an input string
+   */
+  private safeRegexTest(pattern: string, input: string): boolean {
+    if (!this.isSafeRegex(pattern)) {
+      return false;
+    }
+
+    try {
+      return new RegExp(pattern).test(input);
+    } catch (error) {
+      logger.error(`[ACL] Regex execution error for pattern "${pattern}":`, error);
+      return false;
+    }
   }
 
   /**
@@ -53,7 +102,7 @@ export class AccessControlService {
    * @param channel Channel name
    * @returns Channel rules
    */
-  public async getChannelRules(channel: string): Promise<any> {
+  public async getChannelRules(channel: string): Promise<Record<string, string>> {
     const key = redisKeys.channelRules(channel);
     const rules = await this.redis.hgetall(key);
     return rules;
@@ -108,6 +157,15 @@ export class AccessControlService {
       isPublic?: boolean;
     }
   ): Promise<void> {
+    // Validate regex patterns at creation time
+    if (rules.allowedPatterns) {
+      for (const pattern of rules.allowedPatterns) {
+        if (!this.isSafeRegex(pattern)) {
+          throw new Error(`Unsafe or invalid regex pattern: ${pattern}`);
+        }
+      }
+    }
+
     const channelRules = {
       allowedClientIds: JSON.stringify(rules.allowedClientIds || []),
       allowedPatterns: JSON.stringify(rules.allowedPatterns || []),
@@ -134,6 +192,12 @@ export class AccessControlService {
    * @returns True if client has access to the channel
    */
   public async hasChannelAccess(clientId: string, channel: string): Promise<boolean> {
+    // Check cache first
+    const cached = this.getCachedAccess(clientId, channel);
+    if (cached !== null) {
+      return cached;
+    }
+
     logger.debug("Checking channel access:", { clientId, channel });
 
     // Get channel rules
@@ -141,14 +205,16 @@ export class AccessControlService {
     const rules = await this.redis.hgetall(key);
     logger.debug("Retrieved channel rules:", { channel, rules });
 
-    if (!rules) {
+    if (!rules || Object.keys(rules).length === 0) {
       logger.warn(`Channel ${channel} does not exist`);
+      this.setCachedAccess(clientId, channel, false);
       return false;
     }
 
     // If channel is public, allow access
     if (rules.isPublic === "1") {
       logger.debug("Channel is public, allowing access:", { channel, clientId });
+      this.setCachedAccess(clientId, channel, true);
       return true;
     }
 
@@ -158,6 +224,7 @@ export class AccessControlService {
 
     if (allowedClientIds.includes(clientId)) {
       logger.debug("Client ID found in allowlist:", { clientId, channel });
+      this.setCachedAccess(clientId, channel, true);
       return true;
     }
 
@@ -166,14 +233,16 @@ export class AccessControlService {
     logger.debug("Checking allowed patterns:", { allowedPatterns, clientId });
 
     for (const pattern of allowedPatterns) {
-      if (new RegExp(pattern).test(clientId)) {
+      if (this.safeRegexTest(pattern, clientId)) {
         logger.debug("Client ID matches pattern:", { pattern, clientId, channel });
+        this.setCachedAccess(clientId, channel, true);
         return true;
       }
     }
 
     // If no rules match and channel is not public, deny access
     logger.debug("Access denied - no matching rules:", { clientId, channel });
+    this.setCachedAccess(clientId, channel, false);
     return false;
   }
 
@@ -185,9 +254,14 @@ export class AccessControlService {
   public async getAccessibleChannels(clientId: string): Promise<string[]> {
     const accessibleChannels: string[] = [];
 
-    // Get all channel keys
+    // Get all channel keys using SCAN instead of KEYS to avoid blocking Redis
     const pattern = redisKeys.allChannels() + ":rules";
-    const channelKeys = await this.redis.keys(pattern);
+    const channelKeys: string[] = [];
+    const stream = this.redis.scanStream({ match: pattern, count: 100 });
+
+    for await (const keys of stream) {
+      channelKeys.push(...(keys as string[]));
+    }
 
     for (const key of channelKeys) {
       // Extract channel name from prefixed key format: {prefix}:channel:{channel}:rules
@@ -195,7 +269,7 @@ export class AccessControlService {
       const channel = suffix.replace("channel:", "").replace(":rules", "");
       const rules = await this.redis.hgetall(key);
 
-      if (!rules) continue;
+      if (Object.keys(rules).length === 0) continue;
 
       // Check if client is in allowedClientIds
       const allowedClientIds = JSON.parse(rules.allowedClientIds || "[]");
@@ -207,7 +281,7 @@ export class AccessControlService {
       // Check if client matches any allowed patterns
       const allowedPatterns = JSON.parse(rules.allowedPatterns || "[]");
       for (const pattern of allowedPatterns) {
-        if (new RegExp(pattern).test(clientId)) {
+        if (this.safeRegexTest(pattern, clientId)) {
           accessibleChannels.push(channel);
           break;
         }
@@ -225,7 +299,7 @@ export class AccessControlService {
   public async revokeChannelAccess(clientId: string, channel: string): Promise<void> {
     const key = redisKeys.channelRules(channel);
     const rules = await this.redis.hgetall(key);
-    if (!rules) {
+    if (!rules || Object.keys(rules).length === 0) {
       throw new Error(`Channel ${channel} does not exist`);
     }
 
@@ -236,6 +310,41 @@ export class AccessControlService {
       allowedClientIds: JSON.stringify(updatedClientIds),
     });
 
+    // Invalidate access cache for this client+channel
+    this.invalidateAccessCache(clientId, channel);
+
     logger.debug(`Revoked access for client ${clientId} from channel ${channel}`);
+  }
+
+  /**
+   * Invalidates cached access decisions
+   * @param clientId Client ID to invalidate cache for
+   * @param channel Optional specific channel; if omitted, invalidates all entries for clientId
+   */
+  public invalidateAccessCache(clientId: string, channel?: string): void {
+    if (channel) {
+      this.accessCache.delete(`${clientId}:${channel}`);
+    } else {
+      const prefix = `${clientId}:`;
+      for (const key of this.accessCache.keys()) {
+        if (key.startsWith(prefix)) {
+          this.accessCache.delete(key);
+        }
+      }
+    }
+  }
+
+  private getCachedAccess(clientId: string, channel: string): boolean | null {
+    const entry = this.accessCache.get(`${clientId}:${channel}`);
+    if (!entry) return null;
+    if (Date.now() - entry.timestamp > this.cacheTTL) {
+      this.accessCache.delete(`${clientId}:${channel}`);
+      return null;
+    }
+    return entry.result;
+  }
+
+  private setCachedAccess(clientId: string, channel: string, result: boolean): void {
+    this.accessCache.set(`${clientId}:${channel}`, { result, timestamp: Date.now() });
   }
 }
