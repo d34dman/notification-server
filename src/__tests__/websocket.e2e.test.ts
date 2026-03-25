@@ -1,7 +1,9 @@
 import WebSocket from "ws";
 import request from "supertest";
-import { testConfig } from "./jest.setup";
+import { testConfig, getAuthHeaders } from "./jest.setup";
 import { TEST_DATA, setupTestData, cleanupTestData } from "./test.data";
+
+const authHeaders = getAuthHeaders();
 
 /**
  * Test suite for WebSocket functionality
@@ -76,6 +78,7 @@ describe("WebSocket E2E Tests", () => {
       setTimeout(async () => {
         await request(testConfig.API_URL)
           .post("/api/notifications")
+          .set(authHeaders)
           .send(testNotification)
           .expect(200);
       }, 500);
@@ -109,6 +112,7 @@ describe("WebSocket E2E Tests", () => {
       // Send a notification to the channel
       request(testConfig.API_URL)
         .post("/api/notifications")
+        .set(authHeaders)
         .send({
           channel: TEST_DATA.channels.public.channel,
           message: "Test notification on public channel",

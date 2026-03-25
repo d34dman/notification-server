@@ -1,6 +1,8 @@
 import request from "supertest";
-import { testConfig } from "./jest.setup";
-import { TEST_DATA, setupTestData, cleanupTestData, TEST_PREFIX } from "./test.data";
+import { testConfig, getAuthHeaders } from "./jest.setup";
+import { TEST_DATA, cleanupTestData, TEST_PREFIX } from "./test.data";
+
+const authHeaders = getAuthHeaders();
 
 /**
  * Test suite for HTTP API endpoints
@@ -26,6 +28,77 @@ describe("HTTP API E2E Tests", () => {
         timestamp: expect.any(String),
       });
     });
+
+    it("should return 200 OK without auth headers", async () => {
+      // Health endpoint should always work without authentication
+      const response = await request(testConfig.API_URL).get("/api/health").expect(200);
+
+      expect(response.body.status).toBe("ok");
+    });
+  });
+
+  /**
+   * Test API key authentication (when API_KEY is configured)
+   */
+  describe("Authentication", () => {
+    const apiKey = process.env.API_KEY || "";
+    const hasApiKey = apiKey.length > 0;
+
+    (hasApiKey ? it : it.skip)("should return 401 without API key", async () => {
+      await request(testConfig.API_URL).get("/api/channels/test-channel/subscribers").expect(401);
+    });
+
+    (hasApiKey ? it : it.skip)("should return 401 with wrong API key", async () => {
+      await request(testConfig.API_URL)
+        .get("/api/channels/test-channel/subscribers")
+        .set({ "X-API-Key": "wrong-key" })
+        .expect(401);
+    });
+
+    (hasApiKey ? it : it.skip)("should accept correct X-API-Key header", async () => {
+      await request(testConfig.API_URL)
+        .post("/api/clients")
+        .set({ "X-API-Key": apiKey })
+        .send({})
+        .expect(201);
+    });
+
+    (hasApiKey ? it : it.skip)("should accept correct Bearer token", async () => {
+      await request(testConfig.API_URL)
+        .post("/api/clients")
+        .set({ Authorization: `Bearer ${apiKey}` })
+        .send({})
+        .expect(201);
+    });
+  });
+
+  /**
+   * Test input validation
+   */
+  describe("Input Validation", () => {
+    it("should return 400 for channel name with colons", async () => {
+      await request(testConfig.API_URL)
+        .post("/api/channels")
+        .set(authHeaders)
+        .send({ channel: "a:b", rules: { isPublic: true } })
+        .expect(400);
+    });
+
+    it("should return 400 for channel name with wildcards", async () => {
+      await request(testConfig.API_URL)
+        .post("/api/channels")
+        .set(authHeaders)
+        .send({ channel: "foo*bar", rules: { isPublic: true } })
+        .expect(400);
+    });
+
+    it("should return 400 for client ID with path traversal", async () => {
+      await request(testConfig.API_URL)
+        .post("/api/clients")
+        .set(authHeaders)
+        .send({ clientId: "../etc/passwd" })
+        .expect(400);
+    });
   });
 
   /**
@@ -43,6 +116,7 @@ describe("HTTP API E2E Tests", () => {
 
         const response = await request(testConfig.API_URL)
           .post("/api/clients")
+          .set(authHeaders)
           .send(clientData)
           .expect("Content-Type", /json/)
           .expect(201);
@@ -56,6 +130,7 @@ describe("HTTP API E2E Tests", () => {
       it("should return 201 for empty client data", async () => {
         const response = await request(testConfig.API_URL)
           .post("/api/clients")
+          .set(authHeaders)
           .send({})
           .expect("Content-Type", /json/)
           .expect(201);
@@ -64,7 +139,10 @@ describe("HTTP API E2E Tests", () => {
           clientId: expect.any(String),
         });
         const newClientId = response.body.clientId;
-        await request(testConfig.API_URL).delete(`/api/clients/${newClientId}`).expect(200);
+        await request(testConfig.API_URL)
+          .delete(`/api/clients/${newClientId}`)
+          .set(authHeaders)
+          .expect(200);
       });
 
       it("should return 200 for duplicate client id", async () => {
@@ -77,6 +155,7 @@ describe("HTTP API E2E Tests", () => {
 
         const response = await request(testConfig.API_URL)
           .post("/api/clients")
+          .set(authHeaders)
           .send(clientData)
           .expect("Content-Type", /json/)
           .expect(200);
@@ -92,6 +171,7 @@ describe("HTTP API E2E Tests", () => {
       it("should delete an existing client", async () => {
         const response = await request(testConfig.API_URL)
           .delete(`/api/clients/${TEST_DATA.clients.clientA}`)
+          .set(authHeaders)
           .expect("Content-Type", /json/)
           .expect(200);
 
@@ -108,6 +188,7 @@ describe("HTTP API E2E Tests", () => {
 
         await request(testConfig.API_URL)
           .delete(`/api/clients/${nonExistentClientId}`)
+          .set(authHeaders)
           .expect("Content-Type", /json/)
           .expect(404);
       });
@@ -123,6 +204,7 @@ describe("HTTP API E2E Tests", () => {
     it("should create a new public channel", async () => {
       const response = await request(testConfig.API_URL)
         .post("/api/channels")
+        .set(authHeaders)
         .send(testChannel)
         .expect("Content-Type", /json/)
         .expect(201);
@@ -134,6 +216,7 @@ describe("HTTP API E2E Tests", () => {
     it("should create a new private channel", async () => {
       const response = await request(testConfig.API_URL)
         .post("/api/channels")
+        .set(authHeaders)
         .send(testPrivateChannel)
         .expect("Content-Type", /json/)
         .expect(201);
@@ -151,6 +234,7 @@ describe("HTTP API E2E Tests", () => {
 
       await request(testConfig.API_URL)
         .post("/api/channels")
+        .set(authHeaders)
         .send(invalidChannel)
         .expect("Content-Type", /json/)
         .expect(400);
@@ -159,6 +243,7 @@ describe("HTTP API E2E Tests", () => {
     it("should return 409 for duplicate channel name", async () => {
       await request(testConfig.API_URL)
         .post("/api/channels")
+        .set(authHeaders)
         .send(testChannel)
         .expect("Content-Type", /json/)
         .expect(409);
@@ -176,6 +261,7 @@ describe("HTTP API E2E Tests", () => {
       it("should grant access to a private channel", async () => {
         const response = await request(testConfig.API_URL)
           .post(`/api/channels/${testPrivateChannel.channel}/access/${testClientId}`)
+          .set(authHeaders)
           .expect("Content-Type", /json/)
           .expect(200);
         expect(response.body).toEqual({
@@ -190,6 +276,7 @@ describe("HTTP API E2E Tests", () => {
 
         await request(testConfig.API_URL)
           .post(`/api/channels/${nonExistentChannel.channel}/access/${testClientId}`)
+          .set(authHeaders)
           .expect("Content-Type", /json/)
           .expect(404);
       });
@@ -197,6 +284,7 @@ describe("HTTP API E2E Tests", () => {
       it("should return 400 for public channel", async () => {
         await request(testConfig.API_URL)
           .post(`/api/channels/${testPublicChannel.channel}/access/${testClientId}`)
+          .set(authHeaders)
           .expect("Content-Type", /json/)
           .expect(400);
       });
@@ -206,6 +294,7 @@ describe("HTTP API E2E Tests", () => {
       it("should revoke access from a private channel", async () => {
         const response = await request(testConfig.API_URL)
           .delete(`/api/channels/${testPrivateChannel.channel}/access/${testClientId}`)
+          .set(authHeaders)
           .expect("Content-Type", /json/)
           .expect(200);
 
@@ -221,6 +310,7 @@ describe("HTTP API E2E Tests", () => {
 
         await request(testConfig.API_URL)
           .delete(`/api/channels/${nonExistentChannel.channel}/access/${testClientId}`)
+          .set(authHeaders)
           .expect("Content-Type", /json/)
           .expect(404);
       });
@@ -228,6 +318,7 @@ describe("HTTP API E2E Tests", () => {
       it("should return 400 for public channel", async () => {
         await request(testConfig.API_URL)
           .delete(`/api/channels/${testPublicChannel.channel}/access/${testClientId}`)
+          .set(authHeaders)
           .expect("Content-Type", /json/)
           .expect(400);
       });
@@ -237,6 +328,7 @@ describe("HTTP API E2E Tests", () => {
 
         await request(testConfig.API_URL)
           .delete(`/api/channels/${testPrivateChannel.channel}/access/${nonExistentClientId}`)
+          .set(authHeaders)
           .expect("Content-Type", /json/)
           .expect(200);
       });
@@ -255,6 +347,7 @@ describe("HTTP API E2E Tests", () => {
     it("should create a new notification", async () => {
       const response = await request(testConfig.API_URL)
         .post("/api/notifications")
+        .set(authHeaders)
         .send(testNotification)
         .expect("Content-Type", /json/)
         .expect(200);
@@ -275,6 +368,7 @@ describe("HTTP API E2E Tests", () => {
 
       await request(testConfig.API_URL)
         .post("/api/notifications")
+        .set(authHeaders)
         .send(invalidNotification)
         .expect("Content-Type", /json/)
         .expect(400);
@@ -288,6 +382,7 @@ describe("HTTP API E2E Tests", () => {
 
       await request(testConfig.API_URL)
         .post("/api/notifications")
+        .set(authHeaders)
         .send(nonExistentChannelNotification)
         .expect("Content-Type", /json/)
         .expect(404);
@@ -302,6 +397,7 @@ describe("HTTP API E2E Tests", () => {
     it("should return channel notifications", async () => {
       const response = await request(testConfig.API_URL)
         .get(`/api/notifications/${channel.channel}`)
+        .set(authHeaders)
         .expect("Content-Type", /json/)
         .expect(200);
 
@@ -320,6 +416,7 @@ describe("HTTP API E2E Tests", () => {
 
       await request(testConfig.API_URL)
         .get(`/api/notifications/${nonExistentChannel}`)
+        .set(authHeaders)
         .expect("Content-Type", /json/)
         .expect(404);
     });
@@ -330,12 +427,12 @@ describe("HTTP API E2E Tests", () => {
    */
   describe("POST /api/channels/:channel/subscribe", () => {
     const testPublicChannel = TEST_DATA.channels.public;
-    const testPrivateChannel = TEST_DATA.channels.private;
     const testClientId = "test-client-1";
 
     it("should subscribe a client to a channel", async () => {
       const response = await request(testConfig.API_URL)
         .post(`/api/channels/${testPublicChannel.channel}/subscribe`)
+        .set(authHeaders)
         .send({ clientId: testClientId })
         .expect("Content-Type", /json/)
         .expect(200);
@@ -348,6 +445,7 @@ describe("HTTP API E2E Tests", () => {
     it("should return 400 for invalid subscription data", async () => {
       await request(testConfig.API_URL)
         .post(`/api/channels/${testPublicChannel.channel}/subscribe`)
+        .set(authHeaders)
         .send({}) // Missing clientId
         .expect("Content-Type", /json/)
         .expect(400);
@@ -359,6 +457,7 @@ describe("HTTP API E2E Tests", () => {
 
       await request(testConfig.API_URL)
         .post(`/api/channels/${nonExistentChannel}/subscribe`)
+        .set(authHeaders)
         .send({ clientId: testClientId })
         .expect("Content-Type", /json/)
         .expect(404);

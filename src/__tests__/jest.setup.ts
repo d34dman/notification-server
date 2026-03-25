@@ -25,3 +25,15 @@ export const testConfig: TestConfig = {
   WS_URL: process.env.WS_URL || "ws://localhost:8080",
   TIMEOUT: 1000, // 3 seconds
 };
+
+/**
+ * Returns auth headers for API requests when API_KEY is configured.
+ * Returns empty object when no API_KEY is set (backward compatible).
+ */
+export function getAuthHeaders(): Record<string, string> {
+  const apiKey = process.env.API_KEY;
+  if (apiKey) {
+    return { "X-API-Key": apiKey };
+  }
+  return {};
+}
