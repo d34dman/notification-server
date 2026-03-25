@@ -16,5 +16,5 @@ export function validateEnv(): void {
     process.exit(1);
   }
 
-  logger.info("Environment variables validated successfully");
+  logger.debug("Environment variables validated successfully");
 }

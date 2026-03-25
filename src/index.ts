@@ -804,7 +804,7 @@ async function initializeDemoChannel(): Promise<void> {
       isPublic: true,
       maxSubscribers: 1000,
     });
-    logger.info("Demo channel initialized successfully");
+    logger.debug("Demo channel initialized successfully");
   } catch (error) {
     logger.error("Failed to initialize demo channel:", error);
   }
@@ -817,10 +817,10 @@ if (enableDemoChannel) {
   const reason = process.env.ENABLE_DEMO_CHANNEL === "true" 
     ? "via ENABLE_DEMO_CHANNEL=true" 
     : "(default behavior, set ENABLE_DEMO_CHANNEL=false to disable)";
-  logger.info(`Demo channel creation enabled ${reason}`);
+  logger.debug(`Demo channel creation enabled ${reason}`);
   initializeDemoChannel().catch(error => {
     logger.error("Error during demo channel initialization:", error);
   });
 } else {
-  logger.info("Demo channel creation disabled via ENABLE_DEMO_CHANNEL=false");
+  logger.debug("Demo channel creation disabled via ENABLE_DEMO_CHANNEL=false");
 }

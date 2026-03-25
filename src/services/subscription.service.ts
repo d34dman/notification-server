@@ -25,7 +25,7 @@ export class SubscriptionService {
       const channelKey = redisKeys.subscription(channel);
       await this.redis.sadd(channelKey, clientId);
       
-      logger.info(`Client ${clientId} subscribed to channel ${channel}`);
+      logger.debug(`Client ${clientId} subscribed to channel ${channel}`);
     } catch (error) {
       logger.error(`Error subscribing client ${clientId} to channel ${channel}:`, error);
       throw error;
@@ -45,7 +45,7 @@ export class SubscriptionService {
       const channelKey = redisKeys.subscription(channel);
       await this.redis.srem(channelKey, clientId);
       
-      logger.info(`Client ${clientId} unsubscribed from channel ${channel}`);
+      logger.debug(`Client ${clientId} unsubscribed from channel ${channel}`);
     } catch (error) {
       logger.error(`Error unsubscribing client ${clientId} from channel ${channel}:`, error);
       throw error;

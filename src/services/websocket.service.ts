@@ -84,7 +84,7 @@ export class WebSocketManager {
         })
       );
 
-      logger.info(`Client connected: ${clientId}`);
+      logger.debug(`Client connected: ${clientId}`);
 
       // Set up message handler
       ws.on("message", (message: string) => this.handleMessage(ws, message));
@@ -309,7 +309,7 @@ export class WebSocketManager {
         })
       );
 
-      logger.info(`Client ${client.clientId} subscribed to channel ${channel}`);
+      logger.debug(`Client ${client.clientId} subscribed to channel ${channel}`);
     } catch (error) {
       logger.error(`Error subscribing client ${client.clientId} to channel ${channel}:`, error);
       client.ws.send(
@@ -343,7 +343,7 @@ export class WebSocketManager {
         })
       );
 
-      logger.info(`Client ${client.clientId} unsubscribed from channel ${channel}`);
+      logger.debug(`Client ${client.clientId} unsubscribed from channel ${channel}`);
     } catch (error) {
       logger.error(`Error unsubscribing client ${client.clientId} from channel ${channel}:`, error);
       client.ws.send(
@@ -391,7 +391,7 @@ export class WebSocketManager {
 
       // Remove client from local state
       this.clients.delete(clientId);
-      logger.info(`Client disconnected and cleaned up: ${clientId}`);
+      logger.debug(`Client disconnected and cleaned up: ${clientId}`);
     } catch (error) {
       logger.error(`Error handling client disconnect for ${clientId}:`, error);
       // Force cleanup even if there's an error
@@ -485,7 +485,7 @@ export class WebSocketManager {
    * Cleanup method to stop validation timer and close all connections
    */
   public async cleanup(): Promise<void> {
-    logger.info("[WS] Starting WebSocket manager cleanup");
+    logger.debug("[WS] Starting WebSocket manager cleanup");
     
     // Stop the validation timer first
     if (this.validationTimer) {
@@ -508,7 +508,7 @@ export class WebSocketManager {
 
     // Clear the clients map completely
     this.clients.clear();
-    logger.info("[WS] WebSocket manager cleanup completed");
+    logger.debug("[WS] WebSocket manager cleanup completed");
   }
 
   /**

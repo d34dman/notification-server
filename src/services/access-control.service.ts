@@ -44,7 +44,7 @@ export class AccessControlService {
 
     await this.redis.set(key, metadataString, "EX", this.clientIdExpiration);
 
-    logger.info(`Generated new client ID: ${clientId}`);
+    logger.debug(`Generated new client ID: ${clientId}`);
     return clientId;
   }
 
@@ -68,7 +68,7 @@ export class AccessControlService {
     const exists = await this.redis.exists(key);
     if (exists === 1) {
       await this.redis.expire(key, this.clientIdExpiration);
-      logger.info(`Refreshed client ID expiration: ${clientId}`);
+      logger.debug(`Refreshed client ID expiration: ${clientId}`);
     }
   }
 
@@ -124,7 +124,7 @@ export class AccessControlService {
     const storedRules = await this.redis.hgetall(key);
     logger.debug("Stored channel rules:", { channel, storedRules });
 
-    logger.info(`Created new channel: ${channel} with rules: ${JSON.stringify(rules)}`);
+    logger.debug(`Created new channel: ${channel} with rules: ${JSON.stringify(rules)}`);
   }
 
   /**
@@ -236,6 +236,6 @@ export class AccessControlService {
       allowedClientIds: JSON.stringify(updatedClientIds),
     });
 
-    logger.info(`Revoked access for client ${clientId} from channel ${channel}`);
+    logger.debug(`Revoked access for client ${clientId} from channel ${channel}`);
   }
 }
