@@ -516,13 +516,11 @@ export class WebSocketManager {
    */
   public getConnectionStats(): {
     totalClients: number;
-    clientIds: string[];
     validationBatchSize: number;
     validationInterval: number;
   } {
     return {
       totalClients: this.clients.size,
-      clientIds: Array.from(this.clients.keys()),
       validationBatchSize: this.VALIDATION_BATCH_SIZE,
       validationInterval: this.validationInterval,
     };
