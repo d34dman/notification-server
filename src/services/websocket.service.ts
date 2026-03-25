@@ -420,10 +420,13 @@ export class WebSocketManager {
    * @param notification Notification data
    */
   public async broadcastNotification(channel: string, notification: unknown): Promise<void> {
-    logger.debug("[WS] Broadcasting notification to channel");
+    logger.debug(`[WS] Broadcasting notification to channel ${channel}`);
     try {
       const subscribers = await this.subscriptionService.getChannelSubscribers(channel);
       logger.debug(`[WS] Found subscribers for channel: ${subscribers.length}`);
+      let totalClients = subscribers.length;
+      let failedClients = 0;
+      let successClients = 0;
       for (const clientId of subscribers) {
         try {
           // Check if client still has access to the channel
@@ -440,22 +443,21 @@ export class WebSocketManager {
 
           const client = this.clients.get(clientId);
           if (!client) {
-            // Client not found locally, remove from Redis subscriptions
-            logger.debug(`[WS] Client ${clientId} not found locally, removing from Redis subscriptions`);
-            await this.subscriptionService.unsubscribe(clientId, channel);
+            failedClients++;
+            // Client not found locally — skip rather than unsubscribe,
+            // giving the client a chance to reconnect
             continue;
           }
-          
+
           if (client.ws.readyState === WebSocket.CLOSED) {
             // Client connection is closed, clean up properly
             logger.debug(`[WS] Removing closed client ${clientId} from clients list`);
             await this.handleClientDisconnect(clientId);
             continue;
           }
-          
+
           if (client.ws.readyState === WebSocket.OPEN) {
             try {
-              logger.debug(`[WS] Sending notification to client: ${clientId}`);
               client.ws.send(
                 JSON.stringify({
                   type: "notification",
@@ -463,6 +465,7 @@ export class WebSocketManager {
                   data: notification,
                 })
               );
+              successClients++;
             } catch (error) {
               logger.error(`[WS] Error sending notification to client ${clientId}:`, error);
               // If send fails, the connection is likely broken, clean up
@@ -476,6 +479,7 @@ export class WebSocketManager {
           this.clients.delete(clientId);
         }
       }
+      logger.debug(`[WS] Broadcasting notification to channel ${channel} completed for ${successClients} clients out of ${totalClients} total clients`);
     } catch (error) {
       logger.error(`Error broadcasting notification to channel ${channel}:`, error);
     }
