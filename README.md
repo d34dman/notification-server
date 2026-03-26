@@ -274,12 +274,13 @@ Before deploying to production, ensure the following are configured:
 
 #### API Authentication (Required)
 
-The server **will not start** in production without an API key:
+The server **will not start** without an API key:
 
 ```bash
 API_KEY=your-secret-api-key-here
-NODE_ENV=production
 ```
+
+To bypass this requirement (not recommended), set `UNSAFE_NO_API_KEY=true`.
 
 All HTTP API endpoints (except `/api/health`) require the key via `X-API-Key` header or `Authorization: Bearer` token.
 
