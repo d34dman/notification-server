@@ -20,8 +20,10 @@ export class NotificationService {
   public async storeNotification(notification: NotificationMessage): Promise<void> {
     const key = redisKeys.notification(notification.channel);
     try {
-      await this.redis.lpush(key, JSON.stringify(notification));
-      await this.redis.ltrim(key, 0, 999); // Keep last 1000 notifications
+      const pipeline = this.redis.pipeline();
+      pipeline.lpush(key, JSON.stringify(notification));
+      pipeline.ltrim(key, 0, 999); // Keep last 1000 notifications
+      await pipeline.exec();
       logger.debug(`Stored notification in channel ${notification.channel}`);
     } catch (error) {
       logger.error("Error storing notification:", error);

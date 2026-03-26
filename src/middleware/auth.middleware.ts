@@ -11,11 +11,27 @@ import { logger } from "../utils/logger";
  *   - Authorization: Bearer <key>
  *   - X-API-Key: <key>
  */
+// Cache the expected API key buffer to avoid per-request allocation.
+// Re-computes only when the env var changes (supports runtime key rotation).
+let cachedApiKey: string | undefined = process.env.API_KEY;
+let expectedKeyBuffer: Buffer | null = cachedApiKey
+  ? Buffer.from(cachedApiKey, "utf-8")
+  : null;
+
+function getExpectedKeyBuffer(): Buffer | null {
+  const currentKey = process.env.API_KEY;
+  if (currentKey !== cachedApiKey) {
+    cachedApiKey = currentKey;
+    expectedKeyBuffer = currentKey ? Buffer.from(currentKey, "utf-8") : null;
+  }
+  return expectedKeyBuffer;
+}
+
 export function apiKeyAuth(req: Request, res: Response, next: NextFunction): void {
-  const apiKey = process.env.API_KEY;
+  const expected = getExpectedKeyBuffer();
 
   // If API_KEY is not configured, skip authentication (backward compatible)
-  if (!apiKey) {
+  if (!expected) {
     next();
     return;
   }
@@ -38,7 +54,6 @@ export function apiKeyAuth(req: Request, res: Response, next: NextFunction): voi
   }
 
   // Use timing-safe comparison to prevent timing attacks
-  const expected = Buffer.from(apiKey, "utf-8");
   const provided = Buffer.from(providedKey, "utf-8");
 
   if (expected.length !== provided.length || !timingSafeEqual(expected, provided)) {

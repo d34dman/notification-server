@@ -17,13 +17,10 @@ export class SubscriptionService {
    */
   public async subscribe(clientId: string, channel: string): Promise<void> {
     try {
-      // Add channel to client's subscriptions
-      const clientKey = redisKeys.clientSubscriptions(clientId);
-      await this.redis.sadd(clientKey, channel);
-
-      // Add client to channel's subscribers
-      const channelKey = redisKeys.subscription(channel);
-      await this.redis.sadd(channelKey, clientId);
+      const pipeline = this.redis.pipeline();
+      pipeline.sadd(redisKeys.clientSubscriptions(clientId), channel);
+      pipeline.sadd(redisKeys.subscription(channel), clientId);
+      await pipeline.exec();
 
       logger.debug(`Client ${clientId} subscribed to channel ${channel}`);
     } catch (error) {
@@ -37,13 +34,10 @@ export class SubscriptionService {
    */
   public async unsubscribe(clientId: string, channel: string): Promise<void> {
     try {
-      // Remove channel from client's subscriptions
-      const clientKey = redisKeys.clientSubscriptions(clientId);
-      await this.redis.srem(clientKey, channel);
-
-      // Remove client from channel's subscribers
-      const channelKey = redisKeys.subscription(channel);
-      await this.redis.srem(channelKey, clientId);
+      const pipeline = this.redis.pipeline();
+      pipeline.srem(redisKeys.clientSubscriptions(clientId), channel);
+      pipeline.srem(redisKeys.subscription(channel), clientId);
+      await pipeline.exec();
 
       logger.debug(`Client ${clientId} unsubscribed from channel ${channel}`);
     } catch (error) {
