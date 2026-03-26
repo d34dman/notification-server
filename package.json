@@ -25,11 +25,6 @@
   "author": "d34dman",
   "license": "MIT",
   "dependencies": {
-    "@types/cors": "^2.8.17",
-    "@types/express": "^4.17.21",
-    "@types/node": "^20.11.19",
-    "@types/uuid": "^10.0.0",
-    "@types/ws": "^8.5.10",
     "cors": "^2.8.5",
     "dotenv": "^16.4.4",
     "express": "^4.18.2",
@@ -37,12 +32,18 @@
     "helmet": "^7.1.0",
     "ioredis": "^5.6.0",
     "uuid": "^11.1.0",
+    "winston": "^3.17.0",
     "ws": "^8.16.0"
   },
   "devDependencies": {
     "@types/commander": "^2.12.5",
+    "@types/cors": "^2.8.17",
+    "@types/express": "^4.17.21",
     "@types/jest": "^29.5.12",
+    "@types/node": "^20.11.19",
     "@types/supertest": "^6.0.2",
+    "@types/uuid": "^10.0.0",
+    "@types/ws": "^8.5.10",
     "@typescript-eslint/eslint-plugin": "^7.0.1",
     "@typescript-eslint/parser": "^7.0.1",
     "commander": "^13.1.0",
@@ -55,7 +56,6 @@
     "supertest": "^6.3.4",
     "ts-jest": "^29.1.2",
     "ts-node": "^10.9.2",
-    "typescript": "^5.3.3",
-    "winston": "^3.17.0"
+    "typescript": "^5.3.3"
   }
 }

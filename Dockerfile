@@ -26,9 +26,8 @@ RUN apk add --no-cache wget
 # Copy package files
 COPY package*.json ./
 
-# Install ALL dependencies (not just production)
-# This ensures ioredis and other runtime dependencies are included
-RUN npm ci
+# Install production dependencies only
+RUN npm ci --omit=dev
 
 # Copy built files from builder
 COPY --from=builder /app/dist ./dist
