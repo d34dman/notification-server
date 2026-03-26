@@ -47,6 +47,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dockerfile uses `npm ci --omit=dev` for production builds
 - Docker Compose network no longer marked as `internal`
 
+### Performance
+- Redis pipelines for subscribe/unsubscribe operations (2 round-trips → 1)
+- Redis pipeline for notification storage (`lpush` + `ltrim` batched)
+- Redis pipeline for channel deletion (all DEL/SREM ops in single round-trip)
+- Broadcast notifications pre-serialize JSON once instead of per-subscriber
+- Broadcast access checks run in parallel (`Promise.allSettled`) instead of sequentially
+- Broadcast cleanup (revoked/disconnected clients) deferred to after message delivery
+- Batched `hgetall` via pipeline in `getAccessibleChannels` (N queries → 1)
+- Compiled regex cache for access control pattern matching (avoids re-compilation)
+- LRU eviction for access control cache (replaces FIFO for better hit rates)
+- Per-message client validation replaced with staleness-based check (Redis call only when validation is overdue)
+- API key auth Buffer cached and re-computed only on key rotation
+- Parallel channel unsubscribes on client disconnect (`Promise.allSettled`)
+- Immediate WebSocket disconnect on client deletion via HTTP API
+
 ### Fixed
 - Memory leak where disconnected clients remained in the internal registry
 - Dead client processing in validation cycles
