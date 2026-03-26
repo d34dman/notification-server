@@ -224,15 +224,18 @@ export class WebSocketManager {
         return;
       }
 
-      // Validate client ID before processing message
-      const isValid = await this.accessControl.validateClientId(client.clientId);
-      if (!isValid) {
-        logger.warn(`Invalid client ID during message handling: ${client.clientId}`);
-        ws.close(4001, "Invalid client ID");
-        return;
+      // Validate client ID only if the last validation is stale (older than the validation interval).
+      // This avoids a Redis round-trip on every message while still catching expired clients promptly.
+      if (Date.now() - client.lastValidation > this.validationInterval) {
+        const isValid = await this.accessControl.validateClientId(client.clientId);
+        if (!isValid) {
+          logger.warn(`Expired client ID detected during message handling: ${client.clientId}`);
+          ws.close(4001, "Invalid client ID");
+          return;
+        }
+        client.lastValidation = Date.now();
       }
 
-      client.lastValidation = Date.now();
       logger.debug("Received WebSocket message:", { data, clientId: client.clientId });
 
       // Handle both "subscription" and direct "subscribe"/"unsubscribe" message types
@@ -410,12 +413,18 @@ export class WebSocketManager {
         `[WS] Unsubscribing client ${clientId} from ${channelsToUnsubscribe.length} channels`
       );
 
-      for (const channel of channelsToUnsubscribe) {
-        try {
-          await this.subscriptionService.unsubscribe(clientId, channel);
-        } catch (error) {
-          logger.error(`Error unsubscribing client ${clientId} from channel ${channel}:`, error);
-          // Continue with other channels even if one fails
+      // Unsubscribe from all channels in parallel
+      const results = await Promise.allSettled(
+        channelsToUnsubscribe.map(channel =>
+          this.subscriptionService.unsubscribe(clientId, channel)
+        )
+      );
+      for (let i = 0; i < results.length; i++) {
+        if (results[i].status === "rejected") {
+          logger.error(
+            `Error unsubscribing client ${clientId} from channel ${channelsToUnsubscribe[i]}:`,
+            (results[i] as PromiseRejectedResult).reason
+          );
         }
       }
 
@@ -461,18 +470,30 @@ export class WebSocketManager {
       const subscribers = await this.subscriptionService.getChannelSubscribers(channel);
       logger.debug(`[WS] Found subscribers for channel: ${subscribers.length}`);
       const totalClients = subscribers.length;
+
+      // Pre-serialize the message once for all recipients
+      const message = JSON.stringify({
+        type: "notification",
+        channel,
+        data: notification,
+      });
+
       let successClients = 0;
-      for (const clientId of subscribers) {
+      const disconnectedClients: string[] = [];
+      const revokedClients: string[] = [];
+
+      // Batch access checks for all subscribers at once
+      const accessResults = await Promise.allSettled(
+        subscribers.map(clientId => this.accessControl.hasChannelAccess(clientId, channel))
+      );
+
+      for (let i = 0; i < subscribers.length; i++) {
+        const clientId = subscribers[i];
         try {
-          // Check if client still has access to the channel
-          const hasAccess = await this.accessControl.hasChannelAccess(clientId, channel);
-          if (!hasAccess) {
-            logger.debug("[WS] Unsubscribing client from channel");
-            // Remove client from subscribers if they no longer have access
-            await this.subscriptionService.unsubscribe(clientId, channel);
-            logger.warn(
-              `Removed client ${clientId} from channel ${channel} subscribers due to revoked access`
-            );
+          // Check access result from batch
+          const accessResult = accessResults[i];
+          if (accessResult.status === "rejected" || !accessResult.value) {
+            revokedClients.push(clientId);
             continue;
           }
 
@@ -484,35 +505,37 @@ export class WebSocketManager {
           }
 
           if (client.ws.readyState === WebSocket.CLOSED) {
-            // Client connection is closed, clean up properly
-            logger.debug(`[WS] Removing closed client ${clientId} from clients list`);
-            await this.handleClientDisconnect(clientId);
+            disconnectedClients.push(clientId);
             continue;
           }
 
           if (client.ws.readyState === WebSocket.OPEN) {
             try {
-              client.ws.send(
-                JSON.stringify({
-                  type: "notification",
-                  channel,
-                  data: notification,
-                })
-              );
+              client.ws.send(message);
               successClients++;
             } catch (error) {
               logger.error(`[WS] Error sending notification to client ${clientId}:`, error);
-              // If send fails, the connection is likely broken, clean up
-              await this.handleClientDisconnect(clientId);
+              disconnectedClients.push(clientId);
             }
           }
         } catch (error) {
           logger.warn(`Error sending notification to client ${clientId}:`, error);
-          // Remove client from clients list
-          logger.debug(`[WS] Removing client ${clientId} from clients list`);
           this.clients.delete(clientId);
         }
       }
+
+      // Handle cleanup asynchronously after broadcast completes
+      if (revokedClients.length > 0) {
+        Promise.allSettled(
+          revokedClients.map(clientId => this.subscriptionService.unsubscribe(clientId, channel))
+        ).catch(error => logger.error("[WS] Error cleaning up revoked clients:", error));
+      }
+      if (disconnectedClients.length > 0) {
+        Promise.allSettled(
+          disconnectedClients.map(clientId => this.handleClientDisconnect(clientId))
+        ).catch(error => logger.error("[WS] Error cleaning up disconnected clients:", error));
+      }
+
       logger.debug(
         `[WS] Broadcasting notification to channel ${channel} completed for ${successClients} clients out of ${totalClients} total clients`
       );
@@ -550,6 +573,19 @@ export class WebSocketManager {
     this.clients.clear();
     this.wsToClientId.clear();
     logger.debug("[WS] WebSocket manager cleanup completed");
+  }
+
+  /**
+   * Immediately disconnects a client by ID.
+   * Use when a client is deleted/revoked via the HTTP API to prevent stale sessions.
+   */
+  public async disconnectClient(clientId: string): Promise<void> {
+    const client = this.clients.get(clientId);
+    if (!client) return;
+
+    logger.debug(`[WS] Force-disconnecting client ${clientId}`);
+    client.ws.close(4003, "Client session revoked");
+    await this.handleClientDisconnect(clientId);
   }
 
   /**

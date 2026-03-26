@@ -795,25 +795,20 @@ apiRouter.delete("/channels/:channel", async (req, res) => {
       });
     }
 
-    // Delete channel rules
-    await redisClient.del(key);
-
-    // Delete all subscriptions for this channel using pipeline
+    // Get subscribers before deleting anything
     const subscriptionKey = redisKeys.subscription(channel);
+    const notificationKey = redisKeys.notification(channel);
     const subscribers = await redisClient.smembers(subscriptionKey);
 
-    if (subscribers.length > 0) {
-      const pipeline = redisClient.pipeline();
-      for (const clientId of subscribers) {
-        pipeline.srem(redisKeys.clientSubscriptions(clientId), channel);
-      }
-      await pipeline.exec();
+    // Pipeline all deletions into a single round-trip
+    const pipeline = redisClient.pipeline();
+    pipeline.del(key); // channel rules
+    pipeline.del(subscriptionKey); // channel subscriber set
+    pipeline.del(notificationKey); // channel notifications
+    for (const clientId of subscribers) {
+      pipeline.srem(redisKeys.clientSubscriptions(clientId), channel);
     }
-    await redisClient.del(subscriptionKey);
-
-    // Delete all notifications for this channel
-    const notificationKey = redisKeys.notification(channel);
-    await redisClient.del(notificationKey);
+    await pipeline.exec();
 
     res.status(200).json({
       message: `Channel '${channel}' deleted successfully`,
@@ -854,6 +849,9 @@ apiRouter.delete("/clients/:clientId", async (req, res) => {
     const subscribedChannels = await subscriptionService.getClientSubscriptions(clientId);
     // Remove client from all channel subscriber lists in parallel
     await Promise.all(subscribedChannels.map(ch => subscriptionService.unsubscribe(clientId, ch)));
+
+    // Immediately disconnect WebSocket if client is currently connected
+    await wsManager.disconnectClient(clientId);
 
     // Delete client data
     await accessControl.deleteClient(clientId);

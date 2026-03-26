@@ -21,6 +21,8 @@ export class AccessControlService {
   private readonly accessCache: Map<string, { result: boolean; timestamp: number }> = new Map();
   private readonly cacheTTL: number;
   private readonly maxCacheSize = 10000;
+  private readonly regexCache: Map<string, RegExp> = new Map();
+  private readonly maxRegexCacheSize = 1000;
 
   constructor(redis: Redis, clientIdExpiration: number = 7 * 24 * 60 * 60) {
     // Default 7 days
@@ -59,13 +61,33 @@ export class AccessControlService {
   /**
    * Safely tests a regex pattern against an input string
    */
-  private safeRegexTest(pattern: string, input: string): boolean {
-    if (!this.isSafeRegex(pattern)) {
-      return false;
-    }
+  private getCompiledRegex(pattern: string): RegExp | null {
+    const cached = this.regexCache.get(pattern);
+    if (cached) return cached;
+
+    if (!this.isSafeRegex(pattern)) return null;
 
     try {
-      return new RegExp(pattern).test(input);
+      const regex = new RegExp(pattern);
+      // Evict oldest entry if cache is full
+      if (this.regexCache.size >= this.maxRegexCacheSize) {
+        const oldestKey = this.regexCache.keys().next().value;
+        if (oldestKey) this.regexCache.delete(oldestKey);
+      }
+      this.regexCache.set(pattern, regex);
+      return regex;
+    } catch (error) {
+      logger.error(`[ACL] Regex compilation error for pattern "${pattern}":`, error);
+      return null;
+    }
+  }
+
+  private safeRegexTest(pattern: string, input: string): boolean {
+    const regex = this.getCompiledRegex(pattern);
+    if (!regex) return false;
+
+    try {
+      return regex.test(input);
     } catch (error) {
       logger.error(`[ACL] Regex execution error for pattern "${pattern}":`, error);
       return false;
@@ -256,21 +278,36 @@ export class AccessControlService {
     const accessibleChannels: string[] = [];
 
     // Get all channel keys using SCAN instead of KEYS to avoid blocking Redis
-    const pattern = redisKeys.allChannels() + ":rules";
+    const scanPattern = redisKeys.allChannels() + ":rules";
     const channelKeys: string[] = [];
-    const stream = this.redis.scanStream({ match: pattern, count: 100 });
+    const stream = this.redis.scanStream({ match: scanPattern, count: 100 });
 
     for await (const keys of stream) {
       channelKeys.push(...(keys as string[]));
     }
 
-    for (const key of channelKeys) {
-      // Extract channel name from prefixed key format: {prefix}:channel:{channel}:rules
-      const suffix = redisKeys.extractSuffix(key);
-      const channel = suffix.replace("channel:", "").replace(":rules", "");
-      const rules = await this.redis.hgetall(key);
+    if (channelKeys.length === 0) return accessibleChannels;
 
-      if (Object.keys(rules).length === 0) continue;
+    // Batch all hgetall calls into a single pipeline
+    const pipeline = this.redis.pipeline();
+    for (const key of channelKeys) {
+      pipeline.hgetall(key);
+    }
+    const results = await pipeline.exec();
+
+    for (let i = 0; i < channelKeys.length; i++) {
+      const [err, rules] = (results?.[i] || [null, {}]) as [Error | null, Record<string, string>];
+      if (err || !rules || Object.keys(rules).length === 0) continue;
+
+      // Extract channel name from prefixed key format: {prefix}:channel:{channel}:rules
+      const suffix = redisKeys.extractSuffix(channelKeys[i]);
+      const channel = suffix.replace("channel:", "").replace(":rules", "");
+
+      // Check if channel is public
+      if (rules.isPublic === "1") {
+        accessibleChannels.push(channel);
+        continue;
+      }
 
       // Check if client is in allowedClientIds
       const allowedClientIds = JSON.parse(rules.allowedClientIds || "[]");
@@ -336,12 +373,16 @@ export class AccessControlService {
   }
 
   private getCachedAccess(clientId: string, channel: string): boolean | null {
-    const entry = this.accessCache.get(`${clientId}:${channel}`);
+    const key = `${clientId}:${channel}`;
+    const entry = this.accessCache.get(key);
     if (!entry) return null;
     if (Date.now() - entry.timestamp > this.cacheTTL) {
-      this.accessCache.delete(`${clientId}:${channel}`);
+      this.accessCache.delete(key);
       return null;
     }
+    // LRU: move to end of Map iteration order by re-inserting
+    this.accessCache.delete(key);
+    this.accessCache.set(key, entry);
     return entry.result;
   }
 
