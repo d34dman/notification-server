@@ -26,7 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Notification message size limit (64KB)
 - Graceful shutdown on SIGINT (in addition to SIGTERM)
 - `/api/ws/stats` endpoint for WebSocket connection statistics (authenticated)
+- `TRUST_PROXY` environment variable for correct behavior behind reverse proxies
+- `ENABLE_TEST_ENDPOINTS` environment variable to opt-in to test endpoints
+- WebSocket ping/pong heartbeat for stale connection detection
 - CI workflow with lint, build, and test jobs
+- Trivy container vulnerability scanning in Docker build CI
 - OpenAPI and AsyncAPI specs updated for v2.0.0
 
 ### Changed
@@ -76,6 +80,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Error middleware no longer exposes raw error messages to clients
 - Client ID generation endpoint no longer returns detailed error messages
 - Access control results cached with bounded cache (10,000 entries max)
+- Configurable `TRUST_PROXY` for correct rate limiting and IP logging behind reverse proxies
+- Notification `limit` query parameter clamped to 1–1000
+- `maxSubscribers` channel rule now enforced on HTTP and WebSocket subscribe
+- Test endpoint gated behind `ENABLE_TEST_ENDPOINTS` flag (previously exposed in all non-production envs)
+- Client metadata validated to max 1KB to prevent Redis memory abuse
+- `JSON.parse` on Redis-stored access control data wrapped in safe fallback to prevent crashes on corruption
+- Floating promises in broadcast cleanup annotated with `void` to prevent unhandled rejections
+- WebSocket ping/pong heartbeat (30s) detects and terminates stale connections
+- CORS wildcard warning logged when `CORS_ORIGIN` is not set
+- Redis port no longer exposed to host in Docker Compose
+- `wget` removed from Docker image; health checks use Node.js
+- Trivy container vulnerability scanning enabled in CI pipeline
 
 ## [1.0.0] - 2025-08-16
 
