@@ -266,6 +266,79 @@ ENABLE_DEMO_CHANNEL=false
    }));
    ```
 
+## Production Deployment
+
+### Security Checklist
+
+Before deploying to production, ensure the following are configured:
+
+#### API Authentication (Required)
+
+The server **will not start** in production without an API key:
+
+```bash
+API_KEY=your-secret-api-key-here
+NODE_ENV=production
+```
+
+All HTTP API endpoints (except `/api/health`) require the key via `X-API-Key` header or `Authorization: Bearer` token.
+
+#### Redis Security
+
+The default `redis://localhost:6379` connection has **no authentication or encryption**. In production, always use:
+
+```bash
+# Redis with password authentication
+REDIS_URL=redis://:your-redis-password@redis-host:6379
+
+# Redis with TLS (recommended)
+REDIS_URL=rediss://:your-redis-password@redis-host:6379
+```
+
+Additionally:
+- Configure Redis `requirepass` or use ACLs (Redis 6+)
+- Bind Redis to private network interfaces only — never expose port 6379 publicly
+- Use TLS (`rediss://`) if Redis traffic crosses network boundaries
+- Use `REDIS_KEY_PREFIX` to isolate data when sharing a Redis instance
+
+#### TLS / HTTPS
+
+This server does **not** terminate TLS directly. Use a reverse proxy (nginx, Caddy, Traefik) in front of both the HTTP and WebSocket ports:
+
+```
+Client ──HTTPS──► Reverse Proxy ──HTTP──► :3000 (HTTP API)
+Client ──WSS────► Reverse Proxy ──WS────► :8080 (WebSocket)
+```
+
+Ensure your reverse proxy:
+- Terminates TLS with valid certificates
+- Forwards `X-Forwarded-Proto` headers (used for WebSocket protocol detection)
+- Sets appropriate timeouts for WebSocket connections
+
+#### CORS
+
+Restrict origins to your actual domains:
+
+```bash
+# Never use * in production
+CORS_ORIGIN=https://app.yourcompany.com,https://admin.yourcompany.com
+```
+
+#### Recommended Production Configuration
+
+```bash
+NODE_ENV=production
+API_KEY=your-secret-api-key-here
+PORT=3000
+WS_PORT=8080
+REDIS_URL=rediss://:your-redis-password@redis-host:6379
+CORS_ORIGIN=https://app.yourcompany.com
+LOG_LEVEL=info
+ENABLE_DEMO_CHANNEL=false
+CLIENT_ID_EXPIRATION=604800
+REDIS_KEY_PREFIX=notification-server
+```
+
 ## Development
 
 ### Running Tests
