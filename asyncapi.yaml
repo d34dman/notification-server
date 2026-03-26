@@ -4,7 +4,23 @@ info:
   description: |
     WebSocket API for real-time notifications.
     This API handles WebSocket connections and real-time message delivery.
-  version: 1.0.0
+
+    ## Connection
+    Connect via `ws://host:port?clientId=<your-client-id>`.
+    The client ID must be obtained from the HTTP API (`POST /api/clients`) before connecting.
+
+    ## Limits
+    - Maximum message payload: 100KB
+    - Per-client rate limit: 60 messages per minute (sliding window)
+    - Exceeding the rate limit returns an error message (connection is not closed)
+
+    ## Close Codes
+    | Code | Meaning |
+    |------|---------|
+    | 4000 | Connection error or missing client ID |
+    | 4001 | Invalid or expired client ID |
+    | 4002 | Duplicate connection (newer connection replaces older) |
+  version: 2.0.0
   contact:
     email: support@example.com
 
@@ -16,23 +32,37 @@ servers:
 
 channels:
   /:
-    description: Root WebSocket connection endpoint
+    description: |
+      Root WebSocket connection endpoint.
+      Connect with query parameter: `?clientId=<your-client-id>`
+    parameters:
+      clientId:
+        description: Client ID obtained from the HTTP API
+        schema:
+          type: string
     subscribe:
-      operationId: handleWebSocketConnection
+      operationId: receiveMessages
+      summary: Messages sent from server to client
       message:
         oneOf:
-          - $ref: '#/components/messages/ConnectionMessage'
-          - $ref: '#/components/messages/SubscriptionMessage'
+          - $ref: '#/components/messages/ConnectionConfirmation'
+          - $ref: '#/components/messages/SubscriptionResult'
           - $ref: '#/components/messages/NotificationMessage'
           - $ref: '#/components/messages/ErrorMessage'
-          - $ref: '#/components/messages/AccessControlMessage'
+    publish:
+      operationId: sendMessages
+      summary: Messages sent from client to server
+      message:
+        oneOf:
+          - $ref: '#/components/messages/SubscribeRequest'
+          - $ref: '#/components/messages/UnsubscribeRequest'
 
 components:
   messages:
-    ConnectionMessage:
-      name: ConnectionMessage
-      title: WebSocket Connection Message
-      summary: Initial connection message with client ID
+    ConnectionConfirmation:
+      name: ConnectionConfirmation
+      title: Connection Confirmation
+      summary: Sent by server upon successful WebSocket connection
       payload:
         type: object
         required:
@@ -45,7 +75,7 @@ components:
             description: Message type identifier
           clientId:
             type: string
-            description: Unique client identifier
+            description: Authenticated client identifier
           metadata:
             type: object
             description: Additional client metadata
@@ -57,10 +87,10 @@ components:
                 type: string
                 description: Client environment
 
-    SubscriptionMessage:
-      name: SubscriptionMessage
-      title: Subscription Management Message
-      summary: Message for managing channel subscriptions
+    SubscribeRequest:
+      name: SubscribeRequest
+      title: Subscribe to Channel
+      summary: Client request to subscribe to a channel
       payload:
         type: object
         required:
@@ -74,14 +104,61 @@ components:
             description: Message type identifier
           action:
             type: string
-            enum: [subscribe, unsubscribe]
-            description: Subscription action to perform
+            enum: [subscribe]
+            description: Subscription action
           channel:
             type: string
-            description: Channel name to subscribe/unsubscribe from
+            description: Channel name (alphanumeric, hyphens, underscores, dots, colons)
+
+    UnsubscribeRequest:
+      name: UnsubscribeRequest
+      title: Unsubscribe from Channel
+      summary: Client request to unsubscribe from a channel
+      payload:
+        type: object
+        required:
+          - type
+          - action
+          - channel
+        properties:
+          type:
+            type: string
+            enum: [subscription]
+            description: Message type identifier
+          action:
+            type: string
+            enum: [unsubscribe]
+            description: Unsubscription action
+          channel:
+            type: string
+            description: Channel name
+
+    SubscriptionResult:
+      name: SubscriptionResult
+      title: Subscription Result
+      summary: Server response to a subscribe/unsubscribe request
+      payload:
+        type: object
+        required:
+          - type
+          - action
+          - channel
+          - result
+        properties:
+          type:
+            type: string
+            enum: [subscription]
+            description: Message type identifier
+          action:
+            type: string
+            enum: [subscribe, unsubscribe]
+            description: The action that was performed
+          channel:
+            type: string
+            description: Channel name
           result:
             type: boolean
-            description: Result of the subscription action
+            description: Whether the action succeeded
           message:
             type: string
             description: Additional information about the result
@@ -89,7 +166,7 @@ components:
     NotificationMessage:
       name: NotificationMessage
       title: Notification Message
-      summary: Real-time notification message
+      summary: Real-time notification pushed to subscribed clients
       payload:
         type: object
         required:
@@ -106,7 +183,7 @@ components:
     ErrorMessage:
       name: ErrorMessage
       title: Error Message
-      summary: Error response message
+      summary: Error response from server (e.g., invalid channel, rate limit exceeded, access denied)
       payload:
         type: object
         required:
@@ -120,78 +197,39 @@ components:
           message:
             type: string
             description: Error message
-          code:
-            type: integer
-            description: Error code
-          details:
-            type: object
-            description: Additional error details
-
-    AccessControlMessage:
-      name: AccessControlMessage
-      title: Access Control Message
-      summary: Message for managing channel access
-      payload:
-        type: object
-        required:
-          - type
-          - action
-          - channel
-          - clientId
-        properties:
-          type:
-            type: string
-            enum: [access]
-            description: Message type identifier
-          action:
-            type: string
-            enum: [grant, revoke]
-            description: Access control action
-          channel:
-            type: string
-            description: Channel name
-          clientId:
-            type: string
-            description: Target client ID
-          result:
-            type: boolean
-            description: Result of the access control action
-          message:
-            type: string
-            description: Additional information about the result
+            examples:
+              - Invalid channel name
+              - Rate limit exceeded
+              - Access denied
 
   schemas:
     Notification:
       type: object
       required:
+        - id
         - channel
         - message
+        - timestamp
       properties:
+        id:
+          type: string
+          format: uuid
+          description: Unique notification ID
         channel:
           type: string
           description: Channel name
         message:
           type: string
           description: Notification message content
+          maxLength: 65536
         timestamp:
-          type: string
-          format: date-time
-          description: Message timestamp
-        metadata:
-          type: object
-          description: Additional message metadata
-          properties:
-            priority:
-              type: string
-              enum: [low, medium, high]
-              description: Message priority
-            tags:
-              type: array
-              items:
-                type: string
-              description: Message tags
+          type: integer
+          description: Message timestamp (Unix epoch ms)
 
   securitySchemes:
-    none:
-      type: none
-      description: No security required for WebSocket connections 
+    clientId:
+      type: userPassword
+      description: |
+        Authentication is via client ID passed as a query parameter on the WebSocket URL.
+        Client IDs are issued by the HTTP API (`POST /api/clients`) and validated on connection.
+        Invalid or expired client IDs result in close code 4001.
