@@ -1,6 +1,7 @@
 import { WebSocket } from "ws";
 import { Redis } from "ioredis";
 import { logger } from "../utils/logger";
+import { isValidChannelName } from "../utils/validation";
 import { AccessControlService } from "./access-control.service";
 import { NotificationService } from "./notification.service";
 import { SubscriptionService } from "./subscription.service";
@@ -224,6 +225,14 @@ export class WebSocketManager {
       ) {
         const action = data.type === "subscription" ? data.action : data.type;
         const channel = data.channel;
+
+        // Validate channel name before processing
+        if (!channel || !isValidChannelName(channel).valid) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "error", message: "Invalid channel name" }));
+          }
+          return;
+        }
 
         logger.debug("[WS] Processing subscription request");
 

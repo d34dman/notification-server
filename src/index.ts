@@ -317,6 +317,12 @@ apiRouter.post("/channels/:channel/subscribe", async (req, res) => {
     return res.status(404).json({ error: "Channel not found" });
   }
 
+  // Check if client has access to the channel
+  const hasAccess = await accessControl.hasChannelAccess(clientId, channel);
+  if (!hasAccess) {
+    return res.status(403).json({ error: "Access denied to channel" });
+  }
+
   try {
     await subscriptionService.subscribe(clientId, channel);
     res.status(200).json({ message: `Subscribed to channel: ${channel}` });
@@ -355,6 +361,12 @@ apiRouter.post("/channels/:channel/unsubscribe", async (req, res) => {
   const clientCheck = isValidClientId(clientId);
   if (!clientCheck.valid) {
     return res.status(400).json({ error: clientCheck.error });
+  }
+
+  // Check if client has access to the channel
+  const hasAccess = await accessControl.hasChannelAccess(clientId, channel);
+  if (!hasAccess) {
+    return res.status(403).json({ error: "Access denied to channel" });
   }
 
   try {
