@@ -136,7 +136,7 @@ app.use(
   helmet({
     crossOriginEmbedderPolicy: false,
     crossOriginResourcePolicy: { policy: "cross-origin" },
-    crossOriginOpenerPolicy: { policy: "unsafe-none" },
+    crossOriginOpenerPolicy: { policy: "same-origin" },
   })
 );
 
@@ -149,7 +149,7 @@ app.use(
   })
 );
 
-app.use(express.json());
+app.use(express.json({ limit: "100kb" }));
 
 // Unauthenticated monitoring endpoints (health checks, stats)
 app.get("/api/health", (req, res) => {
@@ -207,6 +207,10 @@ apiRouter.post("/notifications", async (req, res) => {
 
     if (!channel || !message) {
       return res.status(400).json({ error: "Channel and message are required" });
+    }
+
+    if (typeof message !== "string" || message.length > 65536) {
+      return res.status(400).json({ error: "Message must be a string of 64KB or fewer" });
     }
 
     const channelCheck = isValidChannelName(channel);
@@ -503,7 +507,6 @@ apiRouter.post("/clients", async (req, res) => {
     logger.error("Error in client ID generation:", error);
     res.status(500).json({
       error: "Failed to generate client ID",
-      message: error instanceof Error ? error.message : "Unknown error",
     });
   }
 });
@@ -877,17 +880,13 @@ wss.on("connection", async (ws, req) => {
 });
 
 // Graceful shutdown
-process.on("SIGTERM", async () => {
-  logger.info("SIGTERM received, shutting down gracefully");
+async function gracefulShutdown(signal: string): Promise<void> {
+  logger.info(`${signal} received, shutting down gracefully`);
 
   try {
-    // Cleanup WebSocket manager (now async)
     await wsManager.cleanup();
-
-    // Close Redis connection
     await redisClient.quit();
 
-    // Close HTTP server
     httpServer.close(() => {
       logger.info("HTTP server closed");
       process.exit(0);
@@ -896,7 +895,10 @@ process.on("SIGTERM", async () => {
     logger.error("Error during graceful shutdown:", error);
     process.exit(1);
   }
-});
+}
+
+process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+process.on("SIGINT", () => gracefulShutdown("SIGINT"));
 
 // Initialize demo channel
 async function initializeDemoChannel(): Promise<void> {

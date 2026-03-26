@@ -15,6 +15,6 @@ export function errorHandler(err: AppError, req: Request, res: Response, next: N
   });
 
   res.status(statusCode).json({
-    error: err.message || "Internal Server Error",
+    error: statusCode >= 500 ? "Internal Server Error" : err.message || "Internal Server Error",
   });
 }

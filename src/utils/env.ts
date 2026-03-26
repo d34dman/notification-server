@@ -18,8 +18,12 @@ export function validateEnv(): void {
 
   logger.debug("Environment variables validated successfully");
 
-  // Warn about missing API key
+  // Require API key in production; warn in development
   if (!process.env.API_KEY) {
+    if (process.env.NODE_ENV === "production") {
+      logger.error("API_KEY is required in production. Set the API_KEY environment variable.");
+      process.exit(1);
+    }
     logger.warn("[AUTH] API_KEY not set — HTTP API endpoints are unprotected");
   }
 }
