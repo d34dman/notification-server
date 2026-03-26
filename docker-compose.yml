@@ -38,6 +38,7 @@ services:
       - redis-data:/data
     networks:
       - notification-network
+    # For production, add: --requirepass your-redis-password
     command: redis-server --appendonly yes
     restart: unless-stopped
     healthcheck:

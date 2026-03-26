@@ -170,13 +170,19 @@ const mutationLimiter = rateLimit({
   message: { error: "Too many requests, please try again later" },
 });
 
-// Unauthenticated monitoring endpoints (health checks, stats)
+// Unauthenticated monitoring endpoint
 app.get("/api/health", (req, res) => {
   logger.debug("[API] Health check requested");
   res.status(200).json({ status: "ok", timestamp: new Date().toISOString() });
 });
 
-app.get("/api/ws/stats", async (req, res) => {
+// Authenticated API router — all routes below require API key when API_KEY is set
+const apiRouter = express.Router();
+apiRouter.use(apiKeyAuth);
+apiRouter.post("*", mutationLimiter);
+apiRouter.delete("*", mutationLimiter);
+
+apiRouter.get("/ws/stats", async (req, res) => {
   logger.debug("[API] WebSocket stats request received");
   try {
     const stats = wsManager.getConnectionStats();
@@ -185,12 +191,12 @@ app.get("/api/ws/stats", async (req, res) => {
     res.json({
       websocket: stats,
       memory: {
-        rss: Math.round(memoryUsage.rss / 1024 / 1024), // MB
-        heapUsed: Math.round(memoryUsage.heapUsed / 1024 / 1024), // MB
-        heapTotal: Math.round(memoryUsage.heapTotal / 1024 / 1024), // MB
-        external: Math.round(memoryUsage.external / 1024 / 1024), // MB
+        rss: Math.round(memoryUsage.rss / 1024 / 1024),
+        heapUsed: Math.round(memoryUsage.heapUsed / 1024 / 1024),
+        heapTotal: Math.round(memoryUsage.heapTotal / 1024 / 1024),
+        external: Math.round(memoryUsage.external / 1024 / 1024),
       },
-      uptime: Math.round(process.uptime()), // seconds
+      uptime: Math.round(process.uptime()),
       timestamp: new Date().toISOString(),
       units: {
         memory: "MB",
@@ -202,12 +208,6 @@ app.get("/api/ws/stats", async (req, res) => {
     res.status(500).json({ error: "Failed to get WebSocket statistics" });
   }
 });
-
-// Authenticated API router — all routes below require API key when API_KEY is set
-const apiRouter = express.Router();
-apiRouter.use(apiKeyAuth);
-apiRouter.post("*", mutationLimiter);
-apiRouter.delete("*", mutationLimiter);
 
 /**
  * Notification Service
@@ -450,7 +450,7 @@ apiRouter.get("/channels/:channel/subscribers", async (req, res) => {
 
   try {
     const subscribers = await subscriptionService.getChannelSubscribers(channel);
-    res.json({ subscribers });
+    res.json({ subscriberCount: subscribers.length });
   } catch (error) {
     logger.error("Error getting channel subscribers:", error);
     res.status(500).json({ error: "Failed to get channel subscribers" });
