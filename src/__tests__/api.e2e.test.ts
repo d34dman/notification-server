@@ -462,5 +462,59 @@ describe("HTTP API E2E Tests", () => {
         .expect("Content-Type", /json/)
         .expect(404);
     });
+
+    it("should return 403 when subscribing to private channel without access", async () => {
+      const testPrivateChannel = TEST_DATA.channels.private;
+      await request(testConfig.API_URL)
+        .post(`/api/channels/${testPrivateChannel.channel}/subscribe`)
+        .set(authHeaders)
+        .send({ clientId: "test-unauthorized-client" })
+        .expect("Content-Type", /json/)
+        .expect(403);
+    });
+  });
+
+  /**
+   * Test security hardening
+   */
+  describe("Security Hardening", () => {
+    it("should return 400 for notification message exceeding 64KB", async () => {
+      const largeMessage = "x".repeat(65537);
+      await request(testConfig.API_URL)
+        .post("/api/notifications")
+        .set(authHeaders)
+        .send({ channel: TEST_DATA.channels.public.channel, message: largeMessage })
+        .expect(400);
+    });
+
+    it("should return subscriberCount instead of subscriber list", async () => {
+      const response = await request(testConfig.API_URL)
+        .get(`/api/channels/${TEST_DATA.channels.public.channel}/subscribers`)
+        .set(authHeaders)
+        .expect(200);
+
+      expect(response.body).toHaveProperty("subscriberCount");
+      expect(response.body).not.toHaveProperty("subscribers");
+      expect(typeof response.body.subscriberCount).toBe("number");
+    });
+
+    it("should require auth for /api/ws/stats", async () => {
+      const apiKey = process.env.API_KEY || "";
+      const hasApiKey = apiKey.length > 0;
+      if (!hasApiKey) return; // Skip if no API key configured
+
+      await request(testConfig.API_URL).get("/api/ws/stats").expect(401);
+    });
+
+    it("should return stats with auth headers", async () => {
+      const response = await request(testConfig.API_URL)
+        .get("/api/ws/stats")
+        .set(authHeaders)
+        .expect(200);
+
+      expect(response.body).toHaveProperty("websocket");
+      expect(response.body).toHaveProperty("memory");
+      expect(response.body).toHaveProperty("uptime");
+    });
   });
 });
