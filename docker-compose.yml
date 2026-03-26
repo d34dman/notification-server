@@ -24,7 +24,7 @@ services:
       - notification-network
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/api/health"]
+      test: ["CMD", "node", "-e", "const http = require('http'); const req = http.get('http://localhost:3000/api/health', (res) => { process.exit(res.statusCode === 200 ? 0 : 1); }); req.on('error', () => process.exit(1));"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -32,8 +32,7 @@ services:
 
   redis:
     image: redis:7-alpine
-    ports:
-      - "6379:6379"
+    # Redis is only accessible within the Docker network; not exposed to the host.
     volumes:
       - redis-data:/data
     networks:

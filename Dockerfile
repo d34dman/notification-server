@@ -20,9 +20,6 @@ FROM node:18-alpine
 
 WORKDIR /app
 
-# Install wget for health checks
-RUN apk add --no-cache wget
-
 # Copy package files
 COPY package*.json ./
 
@@ -39,5 +36,9 @@ USER appuser
 # Expose ports for HTTP and WebSocket
 EXPOSE 3000 8080
 
+# Health check using Node.js instead of wget (avoids adding extra binaries)
+HEALTHCHECK --interval=10s --timeout=5s --retries=3 --start-period=10s \
+  CMD node -e "const http = require('http'); const req = http.get('http://localhost:3000/api/health', (res) => { process.exit(res.statusCode === 200 ? 0 : 1); }); req.on('error', () => process.exit(1)); req.setTimeout(3000, () => { req.destroy(); process.exit(1); });"
+
 # Start the server
-CMD ["node", "dist/index.js"] 
+CMD ["node", "dist/index.js"]
