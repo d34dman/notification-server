@@ -15,6 +15,16 @@ interface ClientMetadata {
 // Detect nested quantifiers that can cause catastrophic backtracking (ReDoS)
 const NESTED_QUANTIFIER_RE = /(\+|\*|\?)\)(\+|\*|\?)|\(\?[^)]*(\+|\*)\)(\+|\*)/;
 
+function safeJsonParseArray(value: string | undefined, fallback: string[] = []): string[] {
+  try {
+    const parsed: unknown = JSON.parse(value || "[]");
+    return Array.isArray(parsed) ? parsed : fallback;
+  } catch {
+    logger.warn(`[ACL] Corrupt JSON in Redis, using fallback: ${value?.substring(0, 50)}`);
+    return fallback;
+  }
+}
+
 export class AccessControlService {
   private readonly redis: Redis;
   private readonly clientIdExpiration: number;
@@ -112,6 +122,9 @@ export class AccessControlService {
   async generateClientId(metadata: ClientMetadata = {}, providedId?: string): Promise<string> {
     const clientId = providedId || randomUUID();
     const metadataString = JSON.stringify(metadata);
+    if (metadataString.length > 1024) {
+      throw new Error("Client metadata must be 1KB or smaller");
+    }
     const key = redisKeys.client(clientId);
 
     await this.redis.set(key, metadataString, "EX", this.clientIdExpiration);
@@ -242,7 +255,7 @@ export class AccessControlService {
     }
 
     // Check explicit client ID allowlist
-    const allowedClientIds = JSON.parse(rules.allowedClientIds || "[]");
+    const allowedClientIds = safeJsonParseArray(rules.allowedClientIds);
     logger.debug("Checking allowed client IDs:", { allowedClientIds, clientId });
 
     if (allowedClientIds.includes(clientId)) {
@@ -252,7 +265,7 @@ export class AccessControlService {
     }
 
     // Check pattern matching
-    const allowedPatterns = JSON.parse(rules.allowedPatterns || "[]");
+    const allowedPatterns = safeJsonParseArray(rules.allowedPatterns);
     logger.debug("Checking allowed patterns:", { allowedPatterns, clientId });
 
     for (const pattern of allowedPatterns) {
@@ -310,14 +323,14 @@ export class AccessControlService {
       }
 
       // Check if client is in allowedClientIds
-      const allowedClientIds = JSON.parse(rules.allowedClientIds || "[]");
+      const allowedClientIds = safeJsonParseArray(rules.allowedClientIds);
       if (allowedClientIds.includes(clientId)) {
         accessibleChannels.push(channel);
         continue;
       }
 
       // Check if client matches any allowed patterns
-      const allowedPatterns = JSON.parse(rules.allowedPatterns || "[]");
+      const allowedPatterns = safeJsonParseArray(rules.allowedPatterns);
       for (const pattern of allowedPatterns) {
         if (this.safeRegexTest(pattern, clientId)) {
           accessibleChannels.push(channel);
@@ -341,7 +354,7 @@ export class AccessControlService {
       throw new Error(`Channel ${channel} does not exist`);
     }
 
-    const allowedClientIds = JSON.parse(rules.allowedClientIds || "[]");
+    const allowedClientIds = safeJsonParseArray(rules.allowedClientIds);
     const updatedClientIds = allowedClientIds.filter((id: string) => id !== clientId);
 
     await this.redis.hset(key, {

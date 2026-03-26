@@ -13,6 +13,7 @@ interface WebSocketClient {
   lastValidation: number;
   messageCount: number;
   messageWindowStart: number;
+  isAlive: boolean;
 }
 
 export class WebSocketManager {
@@ -24,6 +25,8 @@ export class WebSocketManager {
   private readonly subscriptionService: SubscriptionService;
   private readonly validationInterval: number = 5 * 60 * 1000; // 5 minutes
   private validationTimer: NodeJS.Timeout | null = null;
+  private heartbeatTimer: NodeJS.Timeout | null = null;
+  private readonly HEARTBEAT_INTERVAL = 30 * 1000; // 30 seconds
   private readonly VALIDATION_BATCH_SIZE = parseInt(process.env.WS_VALIDATION_BATCH_SIZE || "50"); // Process validations in larger batches for better performance
 
   constructor(
@@ -40,6 +43,7 @@ export class WebSocketManager {
     this.notificationService = notificationService;
     this.subscriptionService = subscriptionService;
     this.startGlobalValidationTimer();
+    this.startHeartbeat();
   }
 
   /**
@@ -79,6 +83,7 @@ export class WebSocketManager {
         lastValidation: Date.now(),
         messageCount: 0,
         messageWindowStart: Date.now(),
+        isAlive: true,
       };
 
       // Store client
@@ -95,6 +100,12 @@ export class WebSocketManager {
       );
 
       logger.debug(`Client connected: ${clientId}`);
+
+      // Set up pong handler for heartbeat
+      ws.on("pong", () => {
+        const c = this.clients.get(clientId);
+        if (c) c.isAlive = true;
+      });
 
       // Set up message handler
       ws.on("message", (message: string) => this.handleMessage(ws, message));
@@ -120,6 +131,28 @@ export class WebSocketManager {
         ws.terminate();
       }
     }
+  }
+
+  /**
+   * Starts a heartbeat timer that pings all clients periodically.
+   * Clients that don't respond with a pong are terminated.
+   */
+  private startHeartbeat(): void {
+    logger.debug("[WS] Starting heartbeat timer");
+    this.heartbeatTimer = setInterval(() => {
+      for (const [clientId, client] of this.clients) {
+        if (!client.isAlive) {
+          logger.debug(`[WS] Client ${clientId} failed heartbeat, terminating`);
+          client.ws.terminate();
+          void this.handleClientDisconnect(clientId);
+          continue;
+        }
+        client.isAlive = false;
+        if (client.ws.readyState === WebSocket.OPEN) {
+          client.ws.ping();
+        }
+      }
+    }, this.HEARTBEAT_INTERVAL);
   }
 
   /**
@@ -311,6 +344,18 @@ export class WebSocketManager {
       }
 
       if (action === "subscribe") {
+        // Enforce maxSubscribers limit
+        const rules = await this.accessControl.getChannelRules(channel);
+        const maxSubs = parseInt(rules.maxSubscribers || "0", 10);
+        if (maxSubs > 0) {
+          const subscribers = await this.subscriptionService.getChannelSubscribers(channel);
+          if (subscribers.length >= maxSubs && !subscribers.includes(client.clientId)) {
+            client.ws.send(
+              JSON.stringify({ type: "error", message: "Channel subscriber limit reached" })
+            );
+            return;
+          }
+        }
         await this.subscribeToChannel(client, channel);
       } else if (action === "unsubscribe") {
         await this.unsubscribeFromChannel(client, channel);
@@ -526,12 +571,12 @@ export class WebSocketManager {
 
       // Handle cleanup asynchronously after broadcast completes
       if (revokedClients.length > 0) {
-        Promise.allSettled(
+        void Promise.allSettled(
           revokedClients.map(clientId => this.subscriptionService.unsubscribe(clientId, channel))
         ).catch(error => logger.error("[WS] Error cleaning up revoked clients:", error));
       }
       if (disconnectedClients.length > 0) {
-        Promise.allSettled(
+        void Promise.allSettled(
           disconnectedClients.map(clientId => this.handleClientDisconnect(clientId))
         ).catch(error => logger.error("[WS] Error cleaning up disconnected clients:", error));
       }
@@ -550,11 +595,16 @@ export class WebSocketManager {
   public async cleanup(): Promise<void> {
     logger.debug("[WS] Starting WebSocket manager cleanup");
 
-    // Stop the validation timer first
+    // Stop timers first
     if (this.validationTimer) {
       clearInterval(this.validationTimer);
       this.validationTimer = null;
       logger.debug("[WS] Global validation timer stopped");
+    }
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+      logger.debug("[WS] Heartbeat timer stopped");
     }
 
     // Close all client connections

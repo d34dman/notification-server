@@ -70,6 +70,16 @@ logger.info(`Build time: ${versionInfo.buildTime}`);
 
 // Create Express app
 const app = express();
+
+// Trust the first proxy (required for correct req.ip behind reverse proxies).
+// This ensures rate limiting is per-client and auth logs show real IPs.
+const trustProxy = process.env.TRUST_PROXY;
+if (trustProxy) {
+  const parsed = parseInt(trustProxy, 10);
+  app.set("trust proxy", isNaN(parsed) ? trustProxy : parsed);
+  logger.debug(`[SERVER] trust proxy set to: ${trustProxy}`);
+}
+
 const httpServer = createServer(app);
 logger.debug("[SERVER] Express app and HTTP server initialized");
 
@@ -86,6 +96,9 @@ const parseCorsOrigins = (corsOrigin: string): string[] | boolean => {
 };
 
 const allowedOrigins = parseCorsOrigins(process.env.CORS_ORIGIN || "*");
+if (allowedOrigins === true) {
+  logger.warn("[CORS] CORS is set to allow ALL origins. Set CORS_ORIGIN to restrict in production.");
+}
 
 // Create WebSocket server with CORS configuration
 const wss = new WebSocketServer({
@@ -285,14 +298,16 @@ apiRouter.get("/notifications/:channel", async (req, res) => {
     if (!channelCheck.valid) {
       return res.status(400).json({ error: channelCheck.error });
     }
-    const { limit = 10 } = req.query;
+    const rawLimit = Number(req.query.limit) || 10;
+    const limit = Math.max(1, Math.min(rawLimit, 1000));
+
     // First check if the channel exists
     const exists = await accessControl.validateChannel(channel);
     if (!exists) {
       return res.status(404).json({ error: "Channel not found" });
     }
 
-    const notifications = await notificationService.getNotifications(channel, Number(limit));
+    const notifications = await notificationService.getNotifications(channel, limit);
 
     res.json(notifications);
   } catch (error) {
@@ -345,6 +360,16 @@ apiRouter.post("/channels/:channel/subscribe", async (req, res) => {
   }
 
   try {
+    // Enforce maxSubscribers limit
+    const rules = await accessControl.getChannelRules(channel);
+    const maxSubs = parseInt(rules.maxSubscribers || "0", 10);
+    if (maxSubs > 0) {
+      const subscribers = await subscriptionService.getChannelSubscribers(channel);
+      if (subscribers.length >= maxSubs && !subscribers.includes(clientId)) {
+        return res.status(403).json({ error: "Channel subscriber limit reached" });
+      }
+    }
+
     await subscriptionService.subscribe(clientId, channel);
     res.status(200).json({ message: `Subscribed to channel: ${channel}` });
   } catch (error) {
@@ -662,7 +687,13 @@ apiRouter.post("/channels/:channel/access/:clientId", async (req, res) => {
     }
 
     // Add client to channel's allowed clients
-    const allowedClientIds = JSON.parse(rules.allowedClientIds || "[]");
+    let allowedClientIds: string[];
+    try {
+      const parsed: unknown = JSON.parse(rules.allowedClientIds || "[]");
+      allowedClientIds = Array.isArray(parsed) ? parsed : [];
+    } catch {
+      allowedClientIds = [];
+    }
     if (!allowedClientIds.includes(clientId)) {
       allowedClientIds.push(clientId);
       const key = redisKeys.channelRules(channel);
@@ -729,8 +760,8 @@ apiRouter.delete("/channels/:channel/access/:clientId", async (req, res) => {
   }
 });
 
-// Test endpoint — only available in non-production environments
-if (process.env.NODE_ENV !== "production") {
+// Test endpoint — only available when explicitly enabled
+if (process.env.ENABLE_TEST_ENDPOINTS === "true") {
   /**
    * Access Control Service
    *
