@@ -11,6 +11,8 @@ interface WebSocketClient {
   clientId: string;
   subscribedChannels: Set<string>;
   lastValidation: number;
+  messageCount: number;
+  messageWindowStart: number;
 }
 
 export class WebSocketManager {
@@ -75,6 +77,8 @@ export class WebSocketManager {
         clientId,
         subscribedChannels: new Set(),
         lastValidation: Date.now(),
+        messageCount: 0,
+        messageWindowStart: Date.now(),
       };
 
       // Store client
@@ -203,6 +207,20 @@ export class WebSocketManager {
 
       if (!client) {
         logger.warn("Received message from unknown client");
+        return;
+      }
+
+      // Per-client message throttling (60 messages per minute)
+      const now = Date.now();
+      if (now - client.messageWindowStart > 60000) {
+        client.messageCount = 0;
+        client.messageWindowStart = now;
+      }
+      client.messageCount++;
+      if (client.messageCount > 60) {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "error", message: "Rate limit exceeded" }));
+        }
         return;
       }
 

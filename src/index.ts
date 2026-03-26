@@ -3,6 +3,7 @@ import { createServer } from "http";
 import { WebSocketServer } from "ws";
 import cors from "cors";
 import helmet from "helmet";
+import rateLimit from "express-rate-limit";
 import dotenv from "dotenv";
 import { v4 as uuidv4 } from "uuid";
 import Redis from "ioredis";
@@ -151,6 +152,24 @@ app.use(
 
 app.use(express.json({ limit: "100kb" }));
 
+// Rate limiting
+const globalLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 100,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many requests, please try again later" },
+});
+app.use("/api", globalLimiter);
+
+const mutationLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many requests, please try again later" },
+});
+
 // Unauthenticated monitoring endpoints (health checks, stats)
 app.get("/api/health", (req, res) => {
   logger.debug("[API] Health check requested");
@@ -187,6 +206,8 @@ app.get("/api/ws/stats", async (req, res) => {
 // Authenticated API router — all routes below require API key when API_KEY is set
 const apiRouter = express.Router();
 apiRouter.use(apiKeyAuth);
+apiRouter.post("*", mutationLimiter);
+apiRouter.delete("*", mutationLimiter);
 
 /**
  * Notification Service

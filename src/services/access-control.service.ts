@@ -20,6 +20,7 @@ export class AccessControlService {
   private readonly clientIdExpiration: number;
   private readonly accessCache: Map<string, { result: boolean; timestamp: number }> = new Map();
   private readonly cacheTTL: number;
+  private readonly maxCacheSize = 10000;
 
   constructor(redis: Redis, clientIdExpiration: number = 7 * 24 * 60 * 60) {
     // Default 7 days
@@ -345,6 +346,11 @@ export class AccessControlService {
   }
 
   private setCachedAccess(clientId: string, channel: string, result: boolean): void {
+    // Evict oldest entry if cache is full
+    if (this.accessCache.size >= this.maxCacheSize) {
+      const oldestKey = this.accessCache.keys().next().value;
+      if (oldestKey) this.accessCache.delete(oldestKey);
+    }
     this.accessCache.set(`${clientId}:${channel}`, { result, timestamp: Date.now() });
   }
 }
