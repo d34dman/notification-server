@@ -1,235 +1,90 @@
 asyncapi: 2.6.0
 info:
   title: Notification Server WebSocket API
+  version: 2.0.0
   description: |
-    WebSocket API for real-time notifications.
-    This API handles WebSocket connections and real-time message delivery.
+    Delivers messages to browsers.
 
     ## Connection
-    Connect via `ws://host:port?clientId=<your-client-id>`.
-    The client ID must be obtained from the HTTP API (`POST /api/clients`) before connecting.
+    1. The backend creates a session with `POST /api/sessions` and passes the token on.
+    2. The client opens the WebSocket and sends the token as its first message within 5
+       seconds. The token never belongs in the URL.
+    3. The server answers `connected` and then sends the messages of the session's
+       channels. It ignores everything else the client sends.
 
-    ## Limits
-    - Maximum message payload: 100KB
-    - Per-client rate limit: 60 messages per minute (sliding window)
-    - Exceeding the rate limit returns an error message (connection is not closed)
-
-    ## Close Codes
+    ## Close codes
     | Code | Meaning |
     |------|---------|
-    | 4000 | Connection error or missing client ID |
-    | 4001 | Invalid or expired client ID |
-    | 4002 | Duplicate connection (newer connection replaces older) |
-  version: 2.0.0
-  contact:
-    email: support@example.com
+    | 4001 | The first message held no valid token, or came too late |
+    | 4002 | The connection reached its maximum age of 15 minutes |
+    | 4003 | The backend removed the client or its group |
 
+    Client messages may have up to 8KB.
 servers:
   development:
     url: ws://localhost:8080
     protocol: ws
-    description: Development WebSocket server
-
 channels:
   /:
-    description: |
-      Root WebSocket connection endpoint.
-      Connect with query parameter: `?clientId=<your-client-id>`
-    parameters:
-      clientId:
-        description: Client ID obtained from the HTTP API
-        schema:
-          type: string
-    subscribe:
-      operationId: receiveMessages
-      summary: Messages sent from server to client
-      message:
-        oneOf:
-          - $ref: '#/components/messages/ConnectionConfirmation'
-          - $ref: '#/components/messages/SubscriptionResult'
-          - $ref: '#/components/messages/NotificationMessage'
-          - $ref: '#/components/messages/ErrorMessage'
     publish:
-      operationId: sendMessages
-      summary: Messages sent from client to server
+      operationId: authenticate
+      summary: The first and only message from client to server
+      message:
+        $ref: "#/components/messages/Auth"
+    subscribe:
+      operationId: receive
+      summary: Messages from server to client
       message:
         oneOf:
-          - $ref: '#/components/messages/SubscribeRequest'
-          - $ref: '#/components/messages/UnsubscribeRequest'
-
+          - $ref: "#/components/messages/Connected"
+          - $ref: "#/components/messages/Notification"
 components:
   messages:
-    ConnectionConfirmation:
-      name: ConnectionConfirmation
-      title: Connection Confirmation
-      summary: Sent by server upon successful WebSocket connection
+    Auth:
       payload:
         type: object
-        required:
-          - type
-          - clientId
+        required: [type, token]
         properties:
           type:
+            const: auth
+          token:
             type: string
-            enum: [connection]
-            description: Message type identifier
-          clientId:
-            type: string
-            description: Authenticated client identifier
-          metadata:
-            type: object
-            description: Additional client metadata
-            properties:
-              userAgent:
-                type: string
-                description: Client user agent
-              environment:
-                type: string
-                description: Client environment
-
-    SubscribeRequest:
-      name: SubscribeRequest
-      title: Subscribe to Channel
-      summary: Client request to subscribe to a channel
+            description: Token from `POST /api/sessions`. Works once, for 60 seconds.
+    Connected:
       payload:
         type: object
-        required:
-          - type
-          - action
-          - channel
+        required: [type, channels, expiresIn]
         properties:
           type:
-            type: string
-            enum: [subscription]
-            description: Message type identifier
-          action:
-            type: string
-            enum: [subscribe]
-            description: Subscription action
-          channel:
-            type: string
-            description: Channel name (alphanumeric, hyphens, underscores, dots, colons)
-
-    UnsubscribeRequest:
-      name: UnsubscribeRequest
-      title: Unsubscribe from Channel
-      summary: Client request to unsubscribe from a channel
-      payload:
-        type: object
-        required:
-          - type
-          - action
-          - channel
-        properties:
-          type:
-            type: string
-            enum: [subscription]
-            description: Message type identifier
-          action:
-            type: string
-            enum: [unsubscribe]
-            description: Unsubscription action
-          channel:
-            type: string
-            description: Channel name
-
-    SubscriptionResult:
-      name: SubscriptionResult
-      title: Subscription Result
-      summary: Server response to a subscribe/unsubscribe request
-      payload:
-        type: object
-        required:
-          - type
-          - action
-          - channel
-          - result
-        properties:
-          type:
-            type: string
-            enum: [subscription]
-            description: Message type identifier
-          action:
-            type: string
-            enum: [subscribe, unsubscribe]
-            description: The action that was performed
-          channel:
-            type: string
-            description: Channel name
-          result:
-            type: boolean
-            description: Whether the action succeeded
-          message:
-            type: string
-            description: Additional information about the result
-
-    NotificationMessage:
-      name: NotificationMessage
-      title: Notification Message
-      summary: Real-time notification pushed to subscribed clients
-      payload:
-        type: object
-        required:
-          - type
-          - data
-        properties:
-          type:
-            type: string
-            enum: [notification]
-            description: Message type identifier
-          data:
-            $ref: '#/components/schemas/Notification'
-
-    ErrorMessage:
-      name: ErrorMessage
-      title: Error Message
-      summary: Error response from server (e.g., invalid channel, rate limit exceeded, access denied)
-      payload:
-        type: object
-        required:
-          - type
-          - message
-        properties:
-          type:
-            type: string
-            enum: [error]
-            description: Message type identifier
-          message:
-            type: string
-            description: Error message
-            examples:
-              - Invalid channel name
-              - Rate limit exceeded
-              - Access denied
-
-  schemas:
+            const: connected
+          channels:
+            type: array
+            items:
+              type: string
+          expiresIn:
+            type: integer
+            description: Seconds until the server closes this connection.
+            examples: [900]
     Notification:
-      type: object
-      required:
-        - id
-        - channel
-        - message
-        - timestamp
-      properties:
-        id:
-          type: string
-          format: uuid
-          description: Unique notification ID
-        channel:
-          type: string
-          description: Channel name
-        message:
-          type: string
-          description: Notification message content
-          maxLength: 65536
-        timestamp:
-          type: integer
-          description: Message timestamp (Unix epoch ms)
-
-  securitySchemes:
-    clientId:
-      type: userPassword
-      description: |
-        Authentication is via client ID passed as a query parameter on the WebSocket URL.
-        Client IDs are issued by the HTTP API (`POST /api/clients`) and validated on connection.
-        Invalid or expired client IDs result in close code 4001.
+      payload:
+        type: object
+        required: [type, channel, data]
+        properties:
+          type:
+            const: notification
+          channel:
+            type: string
+          data:
+            type: object
+            required: [id, channel, message, timestamp]
+            properties:
+              id:
+                type: string
+                format: uuid
+              channel:
+                type: string
+              message:
+                type: string
+              timestamp:
+                type: integer
+                description: Unix time in milliseconds.

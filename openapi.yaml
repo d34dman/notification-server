@@ -1,202 +1,208 @@
 openapi: 3.0.0
 info:
   title: Notification Server HTTP API
+  version: 2.0.0
   description: |
-    HTTP API for managing notifications, channels, and client access.
-    This API handles client management, channel creation, and access control.
+    Used by backends to create sessions for their visitors and to publish messages.
 
     ## Authentication
-    All endpoints except `/api/health` require API key authentication.
-    Provide the key via `X-API-Key` header or `Authorization: Bearer <key>`.
+    All endpoints except `/api/health` need the API key, as `X-API-Key: <key>` or
+    `Authorization: Bearer <key>`.
 
-    ## Rate Limiting
-    - Global: 100 requests per minute on all `/api` routes
-    - Mutations (POST/DELETE): 30 requests per minute
-    - Rate limit headers (`RateLimit-*`) are included in responses
-  version: 2.0.0
-  contact:
-    email: support@example.com
-
+    ## Rate limits
+    Requests with a valid API key are not limited. All others are limited to 100 requests
+    a minute per IP address. A server that runs without an API key also limits writes to
+    30 a minute. `RateLimit-*` headers are part of limited responses.
 servers:
   - url: http://localhost:3000
     description: Development server
-
-components:
-  securitySchemes:
-    ApiKeyHeader:
-      type: apiKey
-      in: header
-      name: X-API-Key
-      description: API key passed via X-API-Key header
-    BearerAuth:
-      type: http
-      scheme: bearer
-      description: API key passed via Authorization Bearer token
-
-  schemas:
-    Notification:
-      type: object
-      required:
-        - channel
-        - message
-      properties:
-        id:
-          type: string
-          format: uuid
-          description: Unique notification ID
-        channel:
-          type: string
-          description: Channel name
-        message:
-          type: string
-          description: Notification message content
-          maxLength: 65536
-        timestamp:
-          type: integer
-          description: Message timestamp (Unix epoch ms)
-        metadata:
-          type: object
-          description: Additional message metadata
-          properties:
-            priority:
-              type: string
-              enum: [low, medium, high]
-              description: Message priority
-            tags:
-              type: array
-              items:
-                type: string
-              description: Message tags
-
-    Error:
-      type: object
-      required:
-        - error
-      properties:
-        error:
-          type: string
-          description: Error message
-
-    RateLimitError:
-      type: object
-      properties:
-        error:
-          type: string
-          example: Too many requests, please try again later
-
-    SubscriptionStatus:
-      type: object
-      required:
-        - isSubscribed
-      properties:
-        isSubscribed:
-          type: boolean
-          description: Whether the client is subscribed to the channel
-
-    ClientSubscriptions:
-      type: object
-      required:
-        - subscriptions
-      properties:
-        subscriptions:
-          type: array
-          items:
-            type: string
-          description: List of channel names the client is subscribed to
-
-    ChannelSubscribers:
-      type: object
-      required:
-        - subscriberCount
-      properties:
-        subscriberCount:
-          type: integer
-          description: Number of clients subscribed to the channel
-
-    ClientMetadata:
-      type: object
-      properties:
-        userAgent:
-          type: string
-          description: Client user agent
-        environment:
-          type: string
-          description: Client environment
-        custom:
-          type: object
-          description: Custom metadata fields
-
-    ChannelRules:
-      type: object
-      properties:
-        isPublic:
-          type: boolean
-          description: Whether the channel is public
-        allowedClientIds:
-          type: array
-          items:
-            type: string
-          description: List of allowed client IDs
-        allowedPatterns:
-          type: array
-          items:
-            type: string
-          description: Regex patterns for allowed client IDs (max 256 chars, no nested quantifiers)
-        maxSubscribers:
-          type: integer
-          description: Maximum number of subscribers allowed
-
-    WebSocketStats:
-      type: object
-      properties:
-        websocket:
-          type: object
-          description: WebSocket connection statistics
-        memory:
-          type: object
-          properties:
-            rss:
-              type: integer
-              description: Resident set size (MB)
-            heapUsed:
-              type: integer
-              description: Heap used (MB)
-            heapTotal:
-              type: integer
-              description: Heap total (MB)
-            external:
-              type: integer
-              description: External memory (MB)
-        uptime:
-          type: integer
-          description: Server uptime (seconds)
-        timestamp:
-          type: string
-          format: date-time
-        units:
-          type: object
-          properties:
-            memory:
-              type: string
-              example: MB
-            uptime:
-              type: string
-              example: s
-
 security:
   - ApiKeyHeader: []
   - BearerAuth: []
 
 paths:
+  /api/sessions:
+    post:
+      summary: Create a session
+      description: |
+        Returns a token that opens one WebSocket connection. The connection receives the
+        messages of the given channels. Check the visitor's access before calling this.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [channels]
+              properties:
+                channels:
+                  type: array
+                  minItems: 1
+                  maxItems: 500
+                  items:
+                    $ref: "#/components/schemas/ChannelName"
+                group:
+                  $ref: "#/components/schemas/Group"
+      responses:
+        "201":
+          description: The session
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [clientId, token, expiresIn]
+                properties:
+                  clientId:
+                    type: string
+                    format: uuid
+                    description: Identifies the connection, for example to remove it.
+                  token:
+                    type: string
+                    description: JWT for the first WebSocket message. Works once.
+                  expiresIn:
+                    type: integer
+                    description: Seconds the token is valid.
+                    example: 60
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/sessions/{clientId}:
+    delete:
+      summary: Remove a client
+      description: Closes its connection at once and makes its unused token invalid.
+      parameters:
+        - name: clientId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/Closed"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/groups/{group}:
+    delete:
+      summary: Remove all clients of a group
+      description: |
+        Closes all their connections at once and makes their unused tokens invalid. New
+        sessions with the same group are still possible.
+      parameters:
+        - name: group
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/Group"
+      responses:
+        "200":
+          $ref: "#/components/responses/Closed"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/notifications:
+    post:
+      summary: Publish a message
+      description: Succeeds even if nobody follows the channel.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [channel, message]
+              properties:
+                channel:
+                  $ref: "#/components/schemas/ChannelName"
+                message:
+                  type: string
+                  minLength: 1
+                  maxLength: 65536
+      responses:
+        "200":
+          description: The published message
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Notification"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/ServerError"
+  /api/notifications/{channel}:
+    get:
+      summary: Get the latest messages of a channel
+      description: Newest first. A channel without messages returns an empty list.
+      parameters:
+        - name: channel
+          in: path
+          required: true
+          description: Encode a slash as %2F.
+          schema:
+            $ref: "#/components/schemas/ChannelName"
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 10
+      responses:
+        "200":
+          description: The messages
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Notification"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/ServerError"
+  /api/ws/stats:
+    get:
+      summary: Get statistics
+      responses:
+        "200":
+          description: Statistics
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  websocket:
+                    type: object
+                    properties:
+                      totalClients:
+                        type: integer
+                  memory:
+                    type: object
+                    description: Memory use in MB.
+                    additionalProperties:
+                      type: integer
+                  uptime:
+                    type: integer
+                    description: Seconds since the start.
+                  timestamp:
+                    type: string
+                    format: date-time
+                  units:
+                    type: object
+                    additionalProperties:
+                      type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
   /api/health:
     get:
       summary: Health check
-      description: Returns server health status. This endpoint does not require authentication.
-      operationId: healthCheck
       security: []
       responses:
-        '200':
-          description: Server is healthy
+        "200":
+          description: The server runs
           content:
             application/json:
               schema:
@@ -208,845 +214,76 @@ paths:
                   timestamp:
                     type: string
                     format: date-time
+        "429":
+          description: Too many requests without a valid API key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
-  /api/ws/stats:
-    get:
-      summary: WebSocket statistics
-      description: Returns WebSocket connection stats, memory usage, and uptime.
-      operationId: getWebSocketStats
-      responses:
-        '200':
-          description: Statistics retrieved successfully
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WebSocketStats'
-        '401':
-          description: Unauthorized — missing or invalid API key
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitError'
-        '500':
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-
-  /api/clients:
-    post:
-      summary: Generate or validate a client ID
-      description: |
-        Generates a new client ID or validates an existing one.
-        If a clientId is provided in the request, it will be validated.
-        If no clientId is provided or it's invalid, a new one will be generated.
-      operationId: generateOrValidateClientId
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                clientId:
-                  type: string
-                  description: Optional client ID to validate
-                metadata:
-                  $ref: '#/components/schemas/ClientMetadata'
-      responses:
-        '200':
-          description: Client ID is valid
-          content:
-            application/json:
-              schema:
-                type: object
-                required:
-                  - clientId
-                  - message
-                properties:
-                  clientId:
-                    type: string
-                    description: Validated client ID
-                  message:
-                    type: string
-                    description: Status message
-        '201':
-          description: New client ID generated
-          content:
-            application/json:
-              schema:
-                type: object
-                required:
-                  - clientId
-                  - message
-                properties:
-                  clientId:
-                    type: string
-                    description: Generated client ID
-                  message:
-                    type: string
-                    description: Status message
-        '400':
-          description: Invalid client ID format
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitError'
-        '500':
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-
-  /api/clients/{clientId}:
-    get:
-      summary: Validate client ID
-      description: Checks if a client ID is valid and refreshes its expiration
-      operationId: validateClientId
-      parameters:
-        - name: clientId
-          in: path
-          required: true
+components:
+  securitySchemes:
+    ApiKeyHeader:
+      type: apiKey
+      in: header
+      name: X-API-Key
+    BearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    ChannelName:
+      type: string
+      pattern: "^[a-zA-Z0-9][a-zA-Z0-9._\\-/]{0,127}$"
+      example: news.sports
+    Group:
+      type: string
+      description: An ID chosen by the backend, such as a hash of the login session.
+      pattern: "^[a-zA-Z0-9._-]{1,128}$"
+    Notification:
+      type: object
+      required: [id, channel, message, timestamp]
+      properties:
+        id:
+          type: string
+          format: uuid
+        channel:
+          $ref: "#/components/schemas/ChannelName"
+        message:
+          type: string
+        timestamp:
+          type: integer
+          description: Unix time in milliseconds.
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+  responses:
+    Closed:
+      description: Done, also if the client or group is unknown
+      content:
+        application/json:
           schema:
-            type: string
-          description: Client ID to validate
-      responses:
-        '200':
-          description: Client ID is valid
-          content:
-            application/json:
-              schema:
-                type: object
-                required:
-                  - isValid
-                properties:
-                  isValid:
-                    type: boolean
-                    description: Whether the client ID is valid
-        '400':
-          description: Invalid client ID format
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitError'
-    delete:
-      summary: Delete a client
-      description: Deletes a client and all its associated data (subscriptions, channel access)
-      operationId: deleteClient
-      parameters:
-        - name: clientId
-          in: path
-          required: true
+            type: object
+            properties:
+              closedConnections:
+                type: integer
+    BadRequest:
+      description: The request is not valid
+      content:
+        application/json:
           schema:
-            type: string
-          description: Client ID to delete
-      responses:
-        '200':
-          description: Client deleted successfully
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  message:
-                    type: string
-                    description: Success message
-                  clientId:
-                    type: string
-                    description: Deleted client ID
-                  deletedSubscriptions:
-                    type: integer
-                    description: Number of subscriptions removed
-                  deletedChannels:
-                    type: integer
-                    description: Number of channel access entries removed
-        '400':
-          description: Invalid client ID format
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Client not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitError'
-        '500':
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-
-  /api/channels:
-    post:
-      summary: Create a new channel
-      description: Creates a new channel with specified rules. Returns 409 if channel already exists.
-      tags:
-        - Channel Management
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-                - channel
-              properties:
-                channel:
-                  type: string
-                  description: Name of the channel to create
-                rules:
-                  $ref: '#/components/schemas/ChannelRules'
-      responses:
-        '201':
-          description: Channel created successfully
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  channel:
-                    type: string
-                  rules:
-                    type: object
-        '400':
-          description: Bad request — channel name is required or invalid
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Channel already exists
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  message:
-                    type: string
-        '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitError'
-        '500':
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-
-  /api/channels/{channel}:
-    delete:
-      summary: Delete a channel
-      description: Deletes an existing channel and all its subscriptions and notifications
-      tags:
-        - Channel Management
-      parameters:
-        - name: channel
-          in: path
-          required: true
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: The API key is missing or wrong
+      content:
+        application/json:
           schema:
-            type: string
-          description: Name of the channel to delete
-      responses:
-        '200':
-          description: Channel deleted successfully
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  message:
-                    type: string
-                  channel:
-                    type: string
-        '400':
-          description: Bad request — invalid channel name
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Channel not found
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  message:
-                    type: string
-        '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitError'
-        '500':
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-
-  /api/channels/{channel}/access/{clientId}:
-    post:
-      summary: Grant channel access
-      description: Grants a client access to a private channel and subscribes them
-      operationId: grantChannelAccess
-      parameters:
-        - name: channel
-          in: path
-          required: true
+            $ref: "#/components/schemas/Error"
+    ServerError:
+      description: The server could not reach Redis
+      content:
+        application/json:
           schema:
-            type: string
-          description: Channel name
-        - name: clientId
-          in: path
-          required: true
-          schema:
-            type: string
-          description: Client ID to grant access to
-      responses:
-        '200':
-          description: Access granted successfully
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  channel:
-                    type: string
-                  clientId:
-                    type: string
-                  accessGranted:
-                    type: boolean
-        '400':
-          description: Invalid request or public channel
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Channel not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitError'
-        '500':
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-
-    delete:
-      summary: Revoke channel access
-      description: Revokes a client's access to a private channel
-      operationId: revokeChannelAccess
-      parameters:
-        - name: channel
-          in: path
-          required: true
-          schema:
-            type: string
-          description: Channel name
-        - name: clientId
-          in: path
-          required: true
-          schema:
-            type: string
-          description: Client ID to revoke access from
-      responses:
-        '200':
-          description: Access revoked successfully
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  channel:
-                    type: string
-                  clientId:
-                    type: string
-                  accessRevoked:
-                    type: boolean
-        '400':
-          description: Invalid request or public channel
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Channel not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitError'
-        '500':
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-
-  /api/channels/{channel}/subscribe:
-    post:
-      summary: Subscribe to a channel
-      description: Subscribes a client to a channel. Requires the client to have access to the channel.
-      operationId: subscribeToChannel
-      parameters:
-        - name: channel
-          in: path
-          required: true
-          schema:
-            type: string
-          description: Channel name
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-                - clientId
-              properties:
-                clientId:
-                  type: string
-                  description: Client ID to subscribe
-      responses:
-        '200':
-          description: Subscribed successfully
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  message:
-                    type: string
-        '400':
-          description: Invalid channel name or client ID
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '403':
-          description: Access denied to channel
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Channel not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitError'
-        '500':
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-
-  /api/channels/{channel}/unsubscribe:
-    post:
-      summary: Unsubscribe from a channel
-      description: Unsubscribes a client from a channel. Requires the client to have access to the channel.
-      operationId: unsubscribeFromChannel
-      parameters:
-        - name: channel
-          in: path
-          required: true
-          schema:
-            type: string
-          description: Channel name
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-                - clientId
-              properties:
-                clientId:
-                  type: string
-                  description: Client ID to unsubscribe
-      responses:
-        '200':
-          description: Unsubscribed successfully
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  message:
-                    type: string
-        '400':
-          description: Invalid channel name or client ID
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '403':
-          description: Access denied to channel
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitError'
-        '500':
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-
-  /api/notifications:
-    post:
-      summary: Publish a notification
-      description: Publishes a notification to a channel. Message must be a string of 64KB or fewer.
-      operationId: publishNotification
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-                - channel
-                - message
-              properties:
-                channel:
-                  type: string
-                  description: Channel to publish to
-                message:
-                  type: string
-                  description: Notification message (max 64KB)
-                  maxLength: 65536
-      responses:
-        '200':
-          description: Notification published successfully
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Notification'
-        '400':
-          description: Invalid request — missing fields, invalid channel name, or message too large
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Channel not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitError'
-        '500':
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-
-  /api/notifications/{channel}:
-    get:
-      summary: Get notification history
-      description: Retrieves the notification history for a channel
-      operationId: getNotificationHistory
-      parameters:
-        - name: channel
-          in: path
-          required: true
-          schema:
-            type: string
-          description: Channel name
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            default: 10
-          description: Maximum number of notifications to return
-      responses:
-        '200':
-          description: Notification history retrieved successfully
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/Notification'
-        '400':
-          description: Invalid channel name
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Channel not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitError'
-
-  /api/clients/{clientId}/channels/{channel}:
-    get:
-      summary: Check subscription status
-      description: Check if a client is subscribed to a specific channel
-      operationId: checkSubscriptionStatus
-      parameters:
-        - name: clientId
-          in: path
-          required: true
-          schema:
-            type: string
-          description: Client ID to check
-        - name: channel
-          in: path
-          required: true
-          schema:
-            type: string
-          description: Channel name to check
-      responses:
-        '200':
-          description: Subscription status
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SubscriptionStatus'
-        '400':
-          description: Invalid client ID or channel name
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitError'
-
-  /api/clients/{clientId}/subscriptions:
-    get:
-      summary: Get client subscriptions
-      description: Retrieves all channels a client is subscribed to
-      operationId: getClientSubscriptions
-      parameters:
-        - name: clientId
-          in: path
-          required: true
-          schema:
-            type: string
-          description: Client ID
-      responses:
-        '200':
-          description: Subscriptions retrieved successfully
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ClientSubscriptions'
-        '400':
-          description: Invalid client ID
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitError'
-
-  /api/channels/{channel}/subscribers:
-    get:
-      summary: Get channel subscriber count
-      description: Returns the number of clients subscribed to a channel (client IDs are not exposed)
-      operationId: getChannelSubscriberCount
-      parameters:
-        - name: channel
-          in: path
-          required: true
-          schema:
-            type: string
-          description: Channel name
-      responses:
-        '200':
-          description: Subscriber count retrieved successfully
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ChannelSubscribers'
-        '400':
-          description: Invalid channel name
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateLimitError'
-        '500':
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+            $ref: "#/components/schemas/Error"

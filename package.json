@@ -11,7 +11,6 @@
     "lint": "eslint . --ext .ts",
     "format": "prettier --write \"src/**/*.ts\"",
     "demo:client": "node demo/client/serve-demo-client.js",
-    "demo:client:port": "node demo/client/serve-demo-client.js --port",
     "test": "jest",
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage"

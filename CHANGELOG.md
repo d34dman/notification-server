@@ -9,89 +9,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.0.0] - Unreleased
 
+A clean major release. Nothing is kept for backward compatibility. The Drupal module
+needs its own 2.0.0 with this server.
+
 ### Added
-- API key authentication for all HTTP endpoints (except `/api/health`) via `X-API-Key` header or `Authorization: Bearer` token
-- `UNSAFE_NO_API_KEY` environment variable to bypass API key requirement
-- HTTP rate limiting: 100 req/min global, 30 req/min for mutations (POST/DELETE)
-- WebSocket per-client message throttling: 60 messages/min
-- Input validation for channel names and client IDs across all endpoints
-- ReDoS protection for access control regex patterns
-- Channel name validation on WebSocket subscription messages
-- Access control checks on HTTP subscribe/unsubscribe endpoints
-- `REDIS_KEY_PREFIX` environment variable for Redis key namespacing
-- `ENABLE_DEMO_CHANNEL` environment variable to disable demo channel creation
-- `WS_VALIDATION_BATCH_SIZE` environment variable for tuning validation batches
-- `ACCESS_CACHE_TTL` environment variable for access control cache duration
-- WebSocket max payload limit (100KB) and JSON body size limit (100KB)
-- Notification message size limit (64KB)
-- Graceful shutdown on SIGINT (in addition to SIGTERM)
-- `/api/ws/stats` endpoint for WebSocket connection statistics (authenticated)
-- `TRUST_PROXY` environment variable for correct behavior behind reverse proxies
-- `ENABLE_TEST_ENDPOINTS` environment variable to opt-in to test endpoints
-- WebSocket ping/pong heartbeat for stale connection detection
-- CI workflow with lint, build, and test jobs
-- Trivy container vulnerability scanning in Docker build CI
-- OpenAPI and AsyncAPI specs updated for v2.0.0
+- `POST /api/sessions`: the backend names the channels a visitor may follow and gets a
+  token for one WebSocket connection
+- `DELETE /api/sessions/{clientId}` and `DELETE /api/groups/{group}`: remove clients at once
+- WebSocket authentication: the token is the first message and is valid for 60 seconds
+- Connections end after 15 minutes, so that the backend checks access again
+- API key for all HTTP endpoints except `/api/health`, as `X-API-Key` or `Authorization: Bearer`
+- Rate limits for requests without a valid API key: 100 a minute per IP address
+- Validation of channel names, and size limits for messages (64KB), JSON bodies (100KB)
+  and client messages (8KB)
+- `/api/ws/stats` with the number of connections, memory and uptime
+- WebSocket ping every 30 seconds to detect dead connections
+- `API_KEY`, `UNSAFE_NO_API_KEY`, `TRUST_PROXY`, `REDIS_KEY_PREFIX` and `HISTORY_TTL`
+- Graceful shutdown on SIGINT
+- CI with lint, build and tests, and a vulnerability scan of the Docker image
 
 ### Changed
-- **BREAKING:** API key is now required by default — server exits without `API_KEY` unless `UNSAFE_NO_API_KEY=true` is set
-- **BREAKING:** `/api/channels/{channel}/subscribers` now returns `{ subscriberCount }` instead of `{ subscribers: [...] }` (client IDs are no longer exposed)
-- **BREAKING:** Redis keys are now prefixed (default: `notification-server`) — existing unprefixed data will not be visible
-- **BREAKING:** `Cross-Origin-Opener-Policy` changed from `unsafe-none` to `same-origin`
-- **BREAKING:** Docker Compose ports changed from `3000:3000`/`8080:8080` to `3001:3000`/`8081:8080`
-- Stats endpoint (`/api/ws/stats`) moved behind authentication
-- Subscriber IDs redacted from stats endpoint responses
-- WebSocket client validation switched from per-client timers to batched global validation
-- O(1) WebSocket client lookup via reverse map
-- Client disconnect now preserves subscriptions for reconnection
-- Error responses sanitized to prevent information disclosure
-- Routine log messages downgraded from `info` to `debug`
-- `winston` moved from devDependencies to dependencies
-- `@types/*` packages moved to devDependencies
-- Dockerfile uses `npm ci --omit=dev` for production builds
-- Docker Compose network no longer marked as `internal`
+- **BREAKING:** the server does not start without `API_KEY`, unless `UNSAFE_NO_API_KEY=true`
+- **BREAKING:** channel names may only have letters, numbers and `.` `_` `-` `/`
+- **BREAKING:** Redis keys have a prefix, so data of 1.x is not visible
+- **BREAKING:** publishing works for every channel, and the history of an unused channel is
+  an empty list instead of a 404
+- **BREAKING:** Docker Compose uses the ports 3001 and 8081, and needs `API_KEY`
+- **BREAKING:** Node.js 18 or later is required
+- `Cross-Origin-Opener-Policy` changed from `unsafe-none` to `same-origin`
+- Message history expires after 7 days without a new message
+- Error responses no longer contain internal details
 
-### Performance
-- Redis pipelines for subscribe/unsubscribe operations (2 round-trips → 1)
-- Redis pipeline for notification storage (`lpush` + `ltrim` batched)
-- Redis pipeline for channel deletion (all DEL/SREM ops in single round-trip)
-- Broadcast notifications pre-serialize JSON once instead of per-subscriber
-- Broadcast access checks run in parallel (`Promise.allSettled`) instead of sequentially
-- Broadcast cleanup (revoked/disconnected clients) deferred to after message delivery
-- Batched `hgetall` via pipeline in `getAccessibleChannels` (N queries → 1)
-- Compiled regex cache for access control pattern matching (avoids re-compilation)
-- LRU eviction for access control cache (replaces FIFO for better hit rates)
-- Per-message client validation replaced with staleness-based check (Redis call only when validation is overdue)
-- API key auth Buffer cached and re-computed only on key rotation
-- Parallel channel unsubscribes on client disconnect (`Promise.allSettled`)
-- Immediate WebSocket disconnect on client deletion via HTTP API
+### Removed
+- **BREAKING:** `?clientId=` connections
+- **BREAKING:** all endpoints below `/api/clients` and `/api/channels`: registering clients,
+  creating channels, channel rules and patterns, granting and revoking access, subscribing
+- **BREAKING:** `subscribe` and `unsubscribe` WebSocket messages
+- The public `demo` channel and the test endpoint
+- `CLIENT_ID_EXPIRATION`
 
 ### Fixed
-- Memory leak where disconnected clients remained in the internal registry
-- Dead client processing in validation cycles
-- Subscriptions preserved for temporarily disconnected clients
-- `npm audit` vulnerabilities resolved
-
-### Security
-- API key authentication middleware with timing-safe comparison
-- Input validation prevents Redis key injection via character allowlists
-- ReDoS protection rejects unsafe regex patterns (nested quantifiers, >256 chars)
-- Access control enforced on HTTP subscribe/unsubscribe endpoints
-- Error middleware no longer exposes raw error messages to clients
-- Client ID generation endpoint no longer returns detailed error messages
-- Access control results cached with bounded cache (10,000 entries max)
-- Configurable `TRUST_PROXY` for correct rate limiting and IP logging behind reverse proxies
-- Notification `limit` query parameter clamped to 1–1000
-- `maxSubscribers` channel rule now enforced on HTTP and WebSocket subscribe
-- Test endpoint gated behind `ENABLE_TEST_ENDPOINTS` flag (previously exposed in all non-production envs)
-- Client metadata validated to max 1KB to prevent Redis memory abuse
-- `JSON.parse` on Redis-stored access control data wrapped in safe fallback to prevent crashes on corruption
-- Floating promises in broadcast cleanup annotated with `void` to prevent unhandled rejections
-- WebSocket ping/pong heartbeat (30s) detects and terminates stale connections
-- CORS wildcard warning logged when `CORS_ORIGIN` is not set
-- Redis port no longer exposed to host in Docker Compose
-- `wget` removed from Docker image; health checks use Node.js
-- Trivy container vulnerability scanning enabled in CI pipeline
+- A second tab with the same client ID closed both connections
+- Disconnected clients stayed in memory
 
 ## [1.0.0] - 2025-08-16
 

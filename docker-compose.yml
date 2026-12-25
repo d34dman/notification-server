@@ -10,25 +10,15 @@ services:
       - PORT=3000
       - WS_PORT=8080
       - REDIS_URL=redis://redis:6379
-      - LOG_LEVEL=error
-      - UV_THREADPOOL_SIZE=32
-      - WS_VALIDATION_BATCH_SIZE=50
-      - REDIS_KEY_PREFIX=ns
-      - ENABLE_DEMO_CHANNEL=false
-      # ENABLE_DEMO_CHANNEL=true  # Default behavior, uncomment to explicitly enable
-      # ENABLE_DEMO_CHANNEL=false # Uncomment to disable demo channel
+      - API_KEY=${API_KEY:?Set API_KEY}
+      - CORS_ORIGIN=${CORS_ORIGIN:-*}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
     depends_on:
       redis:
         condition: service_healthy
     networks:
       - notification-network
     restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "node", "-e", "const http = require('http'); const req = http.get('http://localhost:3000/api/health', (res) => { process.exit(res.statusCode === 200 ? 0 : 1); }); req.on('error', () => process.exit(1));"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
 
   redis:
     image: redis:7-alpine
@@ -53,4 +43,4 @@ networks:
 volumes:
   redis-data:
     labels:
-      - "com.notification-server.volume=redis-data" 
+      - "com.notification-server.volume=redis-data"
