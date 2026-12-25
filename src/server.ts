@@ -7,7 +7,7 @@ import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import Redis from "ioredis";
 import { ServerConfig } from "./config";
-import { createApiKeyAuth } from "./middleware/auth.middleware";
+import { createApiKeyAuth, hasValidApiKey } from "./middleware/auth.middleware";
 import { errorHandler } from "./middleware/error.middleware";
 import { NotificationService } from "./services/notification.service";
 import { ConnectionManager } from "./services/connection.service";
@@ -111,10 +111,13 @@ export class NotificationServer {
     );
     app.use(express.json({ limit: "100kb" }));
 
+    // Drupal and other backends send all their calls from one address, so callers
+    // with the API key are not limited.
     const limiter = (max: number) =>
       rateLimit({
         windowMs: 60 * 1000,
         max,
+        skip: req => hasValidApiKey(req, apiKey),
         standardHeaders: true,
         legacyHeaders: false,
         message: { error: "Too many requests, please try again later" },
