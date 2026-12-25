@@ -27,6 +27,9 @@ export async function startServer(overrides: Partial<ServerConfig> = {}): Promis
     apiKey: API_KEY,
     allowedOrigins: true,
     historyTtl: 60,
+    tokenTtl: 60,
+    authTimeout: 5,
+    connectionMaxAge: 900,
     ...overrides,
   });
   const { port, wsPort } = await server.start();

@@ -11,8 +11,11 @@ import { createApiKeyAuth, hasValidApiKey } from "./middleware/auth.middleware";
 import { errorHandler } from "./middleware/error.middleware";
 import { NotificationService } from "./services/notification.service";
 import { ConnectionManager } from "./services/connection.service";
+import { SessionService } from "./services/session.service";
 import { logger } from "./utils/logger";
-import { isValidChannelName } from "./utils/validation";
+import { isValidChannelName, isValidGroup } from "./utils/validation";
+
+const MAX_CHANNELS = 500;
 
 /**
  * The HTTP API and the WebSocket server.
@@ -22,7 +25,8 @@ import { isValidChannelName } from "./utils/validation";
 export class NotificationServer {
   private readonly redis: Redis;
   private readonly notifications: NotificationService;
-  private readonly connections = new ConnectionManager();
+  private readonly sessions: SessionService;
+  private readonly connections: ConnectionManager;
   private readonly http: Server;
   private wss?: WebSocketServer;
 
@@ -30,6 +34,12 @@ export class NotificationServer {
     this.redis = new Redis(config.redisUrl, { lazyConnect: true });
     this.redis.on("error", error => logger.error(`[REDIS] ${error.message}`));
     this.notifications = new NotificationService(this.redis, config.historyTtl);
+    this.sessions = new SessionService(config.tokenTtl);
+    this.connections = new ConnectionManager(
+      this.sessions,
+      config.authTimeout,
+      config.connectionMaxAge
+    );
     this.http = createServer(this.createApp());
   }
 
@@ -157,6 +167,39 @@ export class NotificationServer {
         timestamp: new Date().toISOString(),
         units: { memory: "MB", uptime: "s" },
       });
+    });
+
+    // Creates a session that may follow the given channels. The backend decides
+    // who may follow what, before it calls this.
+    api.post("/sessions", (req, res) => {
+      const { channels, group } = req.body;
+      if (!Array.isArray(channels) || !channels.length || channels.length > MAX_CHANNELS) {
+        return res
+          .status(400)
+          .json({ error: `Channels must be a list of 1 to ${MAX_CHANNELS} channel names` });
+      }
+      for (const channel of channels) {
+        const check = isValidChannelName(channel);
+        if (!check.valid) {
+          return res.status(400).json({ error: check.error });
+        }
+      }
+      if (group !== undefined && !isValidGroup(group)) {
+        return res.status(400).json({
+          error: "Group must be 1-128 letters, numbers, hyphens, underscores or dots",
+        });
+      }
+      res.set("Cache-Control", "no-store");
+      res.status(201).json(this.sessions.create(channels, group));
+    });
+
+    // Removes one client or a whole group. Unknown ones are fine: the result is
+    // the same.
+    api.delete("/sessions/:clientId", (req, res) => {
+      res.json({ closedConnections: this.connections.removeClient(req.params.clientId) });
+    });
+    api.delete("/groups/:group", (req, res) => {
+      res.json({ closedConnections: this.connections.removeGroup(req.params.group) });
     });
 
     // Publishes a message. It is fine if nobody follows the channel.

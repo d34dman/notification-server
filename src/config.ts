@@ -9,6 +9,12 @@ export interface ServerConfig {
   trustProxy?: string | number;
   /** Seconds until the message history of a quiet channel is dropped. */
   historyTtl: number;
+  /** Seconds a session token stays valid. */
+  tokenTtl: number;
+  /** Seconds a new WebSocket connection has to send its token. */
+  authTimeout: number;
+  /** Seconds until a WebSocket connection is closed. */
+  connectionMaxAge: number;
 }
 
 /**
@@ -39,5 +45,8 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
     allowedOrigins: parseCorsOrigins(env.CORS_ORIGIN),
     trustProxy: isNaN(proxyHops) ? env.TRUST_PROXY || undefined : proxyHops,
     historyTtl: positiveInt(env.HISTORY_TTL, 7 * 24 * 60 * 60),
+    tokenTtl: 60,
+    authTimeout: 5,
+    connectionMaxAge: 15 * 60,
   };
 }

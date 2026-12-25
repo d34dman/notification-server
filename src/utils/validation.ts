@@ -28,3 +28,10 @@ export function isValidChannelName(name: string): ValidationResult {
   }
   return { valid: true };
 }
+
+/**
+ * Groups are opaque IDs chosen by the backend, such as a hash.
+ */
+export function isValidGroup(group: unknown): group is string {
+  return typeof group === "string" && /^[a-zA-Z0-9._-]{1,128}$/.test(group);
+}
