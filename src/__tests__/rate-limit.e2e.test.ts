@@ -34,6 +34,18 @@ describe("Rate limits", () => {
     expect(await publish(auth)).toBe(200);
   });
 
+  it("should limit invalid JSON without an API key", async () => {
+    const statuses = new Set<number>();
+    for (let i = 0; i < 101; i++) {
+      const response = await server.api
+        .post("/api/notifications")
+        .set("Content-Type", "application/json")
+        .send("{invalid");
+      statuses.add(response.status);
+    }
+    expect([...statuses]).toEqual([401, 429]);
+  });
+
   it("should limit writes when the server runs without an API key", async () => {
     await server.stop();
     server = await startServer({ apiKey: undefined });

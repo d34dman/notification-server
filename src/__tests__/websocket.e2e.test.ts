@@ -1,3 +1,4 @@
+import { connect as connectSocket } from "net";
 import WebSocket from "ws";
 import { auth, startServer, TestServer, uniqueChannel } from "./helpers";
 
@@ -14,8 +15,8 @@ class Client {
   public readonly closed: Promise<number>;
   private readonly ws: WebSocket;
 
-  constructor(url: string) {
-    this.ws = new WebSocket(url);
+  constructor(url: string, options: WebSocket.ClientOptions = {}) {
+    this.ws = new WebSocket(url, options);
     this.ws.on("message", data => this.messages.push(JSON.parse(data.toString())));
     this.closed = new Promise(resolve => this.ws.on("close", resolve));
   }
@@ -181,6 +182,17 @@ describe("WebSocket", () => {
       expect(await late.closed).toBe(4001);
     });
 
+    it("should refuse new sessions of a removed group for a while", async () => {
+      const create = (group: string) =>
+        server.api
+          .post("/api/sessions")
+          .set(auth)
+          .send({ channels: [channel], group });
+      await server.api.delete("/api/groups/removed").set(auth).expect(200);
+      await create("removed").expect(409);
+      await create("other").expect(201);
+    });
+
     it("should succeed for an unknown client or group", async () => {
       await server.api.delete("/api/sessions/unknown").set(auth).expect(200);
       await server.api.delete("/api/groups/unknown").set(auth).expect(200);
@@ -212,16 +224,86 @@ describe("WebSocket", () => {
   });
 
   it("should count open connections", async () => {
+    const stats = async () =>
+      (await server.api.get("/api/ws/stats").set(auth).expect(200)).body.websocket;
     const { client } = await connect([channel]);
+    const pending = new Client(server.wsUrl);
+    clients.push(pending);
+    await pending.opened();
+    expect(await stats()).toEqual({ totalClients: 1, pendingClients: 1 });
     client.close();
-    await client.closed;
+    pending.close();
+    await Promise.all([client.closed, pending.closed]);
     await sleep(50);
-    const response = await server.api.get("/api/ws/stats").set(auth).expect(200);
-    expect(response.body.websocket).toEqual({ totalClients: 0 });
+    expect(await stats()).toEqual({ totalClients: 0, pendingClients: 0 });
+  });
+
+  it("should drop a refused client that does not close the connection", async () => {
+    // A plain socket that never answers the close message of the server.
+    const { hostname, port } = new URL(server.wsUrl);
+    const socket = connectSocket(Number(port), hostname);
+    const start = Date.now();
+    const closed = new Promise(resolve => socket.on("close", resolve));
+    socket.on("data", () => undefined);
+    socket.write(
+      "GET / HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    );
+    await closed;
+    // The timeout is 1 second here, and the client gets 1 more to close.
+    expect(Date.now() - start).toBeGreaterThan(1500);
+    expect(Date.now() - start).toBeLessThan(3000);
+  });
+});
+
+describe("Without Redis", () => {
+  it("should still deliver messages, without delay", async () => {
+    const server = await startServer({ redisUrl: "redis://127.0.0.1:1" });
+    const { body } = await server.api
+      .post("/api/sessions")
+      .set(auth)
+      .send({ channels: ["demo"] });
+    const client = new Client(server.wsUrl);
+    await client.opened();
+    client.send(JSON.stringify({ type: "auth", token: body.token }));
+    await sleep(100);
+    const start = Date.now();
+    await server.api
+      .post("/api/notifications")
+      .set(auth)
+      .send({ channel: "demo", message: "hello" })
+      .expect(200);
+    expect(Date.now() - start).toBeLessThan(1000);
+    await sleep(50);
+    expect(client.received).toEqual(["hello"]);
+    await server.api.get("/api/notifications/demo").set(auth).expect(500);
+    client.close();
+    await server.stop();
   });
 });
 
 describe("Connection lifetime", () => {
+  it("should send pings and drop connections that do not answer", async () => {
+    const server = await startServer({ heartbeatInterval: 0.2 });
+    const open = async (autoPong: boolean) => {
+      const { body } = await server.api
+        .post("/api/sessions")
+        .set(auth)
+        .send({ channels: ["demo"] });
+      const client = new Client(server.wsUrl, { autoPong });
+      await client.opened();
+      client.send(JSON.stringify({ type: "auth", token: body.token }));
+      return client;
+    };
+    const alive = await open(true);
+    const dead = await open(false);
+    expect(await dead.closed).toBe(1006);
+    expect(alive.isOpen).toBe(true);
+    expect(alive.messages).toContainEqual({ type: "ping" });
+    alive.close();
+    await server.stop();
+  });
+
   it("should close connections when their time is over", async () => {
     const server = await startServer({ connectionMaxAge: 1 });
     const response = await server.api

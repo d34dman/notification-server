@@ -19,11 +19,13 @@ needs its own 2.0.0 with this server.
 - WebSocket authentication: the token is the first message and is valid for 60 seconds
 - Connections end after 15 minutes, so that the backend checks access again
 - API key for all HTTP endpoints except `/api/health`, as `X-API-Key` or `Authorization: Bearer`
-- Rate limits for requests without a valid API key: 100 a minute per IP address
-- Validation of channel names, and size limits for messages (64KB), JSON bodies (100KB)
+- Rate limits for requests without a valid API key: 100 a minute per IP address,
+  of which 30 may be writes
+- Validation of channel names, and size limits for messages (65,536 characters), JSON bodies (400KB)
   and client messages (8KB)
 - `/api/ws/stats` with the number of connections, memory and uptime
-- WebSocket ping every 30 seconds to detect dead connections
+- WebSocket ping every 30 seconds to detect dead connections, and a `ping` message that
+  lets browsers do the same
 - `API_KEY`, `UNSAFE_NO_API_KEY`, `TRUST_PROXY`, `REDIS_KEY_PREFIX` and `HISTORY_TTL`
 - Graceful shutdown on SIGINT
 - CI with lint, build and tests, and a vulnerability scan of the Docker image
@@ -51,6 +53,8 @@ needs its own 2.0.0 with this server.
 ### Fixed
 - A second tab with the same client ID closed both connections
 - Disconnected clients stayed in memory
+- A subnet in `TRUST_PROXY` was read as a number of proxies
+- Messages were not delivered while Redis was down
 
 ## [1.0.0] - 2025-08-16
 

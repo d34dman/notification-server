@@ -10,7 +10,7 @@ const fs = require("fs");
 const path = require("path");
 const { program } = require("commander");
 
-program.option("-p, --port <number>", "Port to run the demo on", "8081").parse(process.argv);
+program.option("-p, --port <number>", "Port to run the demo on", "8082").parse(process.argv);
 
 const port = parseInt(program.opts().port, 10);
 const API_URL = process.env.API_URL || `http://localhost:${process.env.PORT || 3000}`;

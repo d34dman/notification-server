@@ -61,7 +61,7 @@ WebSocket on port 8081.
 | `API_KEY` | required | Secret that backends send with every call |
 | `UNSAFE_NO_API_KEY` | `false` | `true` starts the server without an API key |
 | `CORS_ORIGIN` | `*` | Allowed origins, comma-separated |
-| `TRUST_PROXY` | unset | Number of reverse proxies, or a trusted subnet |
+| `TRUST_PROXY` | unset | Number of reverse proxies, or their addresses or subnets |
 | `LOG_LEVEL` | `info` | `error`, `warn`, `info` or `debug` |
 | `REDIS_KEY_PREFIX` | `notification-server` | Prefix of all Redis keys |
 | `HISTORY_TTL` | `604800` | Seconds until the history of a quiet channel is dropped |
@@ -83,9 +83,11 @@ Send the API key as `X-API-Key: <key>` or `Authorization: Bearer <key>`. Details
 
 - Channel names have 1 to 128 letters, numbers and `.` `_` `-` `/`, and start with a
   letter or number.
-- Messages are strings of up to 64KB. Encode anything else as JSON.
+- Messages are strings of up to 65,536 characters. Encode anything else as JSON.
+- Publishing also works while Redis is down. Only the history is missing then.
+- A removed group cannot get new sessions for one minute.
 - Requests with a valid API key are not rate limited. All others are limited to 100
-  requests a minute per IP address.
+  requests a minute per IP address, of which 30 may be writes.
 
 ```bash
 curl -X POST http://localhost:3000/api/sessions \

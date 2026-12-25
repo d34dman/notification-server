@@ -16,6 +16,8 @@ import { logger } from "./utils/logger";
 import { isValidChannelName, isValidGroup } from "./utils/validation";
 
 const MAX_CHANNELS = 500;
+const MAX_MESSAGE_LENGTH = 65536;
+const MAX_HISTORY = 1000;
 
 /**
  * The HTTP API and the WebSocket server.
@@ -31,14 +33,20 @@ export class NotificationServer {
   private wss?: WebSocketServer;
 
   constructor(private readonly config: ServerConfig) {
-    this.redis = new Redis(config.redisUrl, { lazyConnect: true });
+    // Fail fast without Redis. It only holds the history, live delivery goes on.
+    this.redis = new Redis(config.redisUrl, {
+      lazyConnect: true,
+      enableOfflineQueue: false,
+      commandTimeout: 500,
+    });
     this.redis.on("error", error => logger.error(`[REDIS] ${error.message}`));
     this.notifications = new NotificationService(this.redis, config.historyTtl);
     this.sessions = new SessionService(config.tokenTtl);
     this.connections = new ConnectionManager(
       this.sessions,
       config.authTimeout,
-      config.connectionMaxAge
+      config.connectionMaxAge,
+      config.heartbeatInterval
     );
     this.http = createServer(this.createApp());
   }
@@ -53,6 +61,8 @@ export class NotificationServer {
         "[CORS] CORS is set to allow ALL origins. Set CORS_ORIGIN to restrict in production."
       );
     }
+    // Errors are logged by the listener above, and ioredis tries again by itself.
+    await this.redis.connect().catch(() => undefined);
     const wss = new WebSocketServer({
       port: this.config.wsPort,
       perMessageDeflate: false, // Disable compression to reduce CPU overhead
@@ -119,8 +129,6 @@ export class NotificationServer {
         credentials: true,
       })
     );
-    app.use(express.json({ limit: "100kb" }));
-
     // Drupal and other backends send all their calls from one address, so callers
     // with the API key are not limited.
     const limiter = (max: number) =>
@@ -145,6 +153,9 @@ export class NotificationServer {
     const mutationLimiter = limiter(30);
     api.post("*", mutationLimiter);
     api.delete("*", mutationLimiter);
+    // Only now, so that nobody can make the server parse JSON without a limit.
+    // JSON may need 6 bytes for one character of a message.
+    api.use(express.json({ limit: "400kb" }));
     this.addRoutes(api);
     app.use("/api", api);
     app.use(errorHandler);
@@ -189,6 +200,9 @@ export class NotificationServer {
           error: "Group must be 1-128 letters, numbers, hyphens, underscores or dots",
         });
       }
+      if (group !== undefined && this.sessions.isRemovedGroup(group)) {
+        return res.status(409).json({ error: "This group was removed" });
+      }
       res.set("Cache-Control", "no-store");
       res.status(201).json(this.sessions.create(channels, group));
     });
@@ -208,22 +222,24 @@ export class NotificationServer {
       if (!channel || !message) {
         return res.status(400).json({ error: "Channel and message are required" });
       }
-      if (typeof message !== "string" || message.length > 65536) {
-        return res.status(400).json({ error: "Message must be a string of 64KB or fewer" });
+      if (typeof message !== "string" || message.length > MAX_MESSAGE_LENGTH) {
+        return res
+          .status(400)
+          .json({ error: `Message must be a string of up to ${MAX_MESSAGE_LENGTH} characters` });
       }
       const channelCheck = isValidChannelName(channel);
       if (!channelCheck.valid) {
         return res.status(400).json({ error: channelCheck.error });
       }
+      const notification = this.notifications.createNotification(channel, message);
+      this.connections.broadcast(notification);
       try {
-        const notification = this.notifications.createNotification(channel, message);
         await this.notifications.storeNotification(notification);
-        this.connections.broadcast(notification);
-        res.json(notification);
       } catch (error) {
-        logger.error(`Error publishing notification: ${error}`);
-        res.status(500).json({ error: "Failed to publish notification" });
+        // Delivery matters more than the history, so this is still a success.
+        logger.error(`Error storing notification: ${error}`);
       }
+      res.json(notification);
     });
 
     // Returns the latest messages of a channel, newest first.
@@ -233,7 +249,10 @@ export class NotificationServer {
       if (!channelCheck.valid) {
         return res.status(400).json({ error: channelCheck.error });
       }
-      const limit = Math.max(1, Math.min(Number(req.query.limit) || 10, 1000));
+      const limit = Number(req.query.limit ?? 10);
+      if (!Number.isInteger(limit) || limit < 1 || limit > MAX_HISTORY) {
+        return res.status(400).json({ error: `Limit must be a number from 1 to ${MAX_HISTORY}` });
+      }
       try {
         res.json(await this.notifications.getNotifications(channel, limit));
       } catch (error) {

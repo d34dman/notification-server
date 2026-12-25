@@ -13,7 +13,7 @@ export function errorHandler(
 ): void {
   const statusCode = err.statusCode || 500;
 
-  logger.error(`Error: ${err.message}`, {
+  logger.log(statusCode >= 500 ? "error" : "debug", `Error: ${err.message}`, {
     path: req.path,
     method: req.method,
     statusCode,

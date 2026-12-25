@@ -1,6 +1,8 @@
 import { randomBytes, randomUUID } from "crypto";
 import jwt from "jsonwebtoken";
 
+const REMOVED_GROUP_TIME = 60 * 1000;
+
 export interface Session {
   clientId: string;
   channels: string[];
@@ -17,6 +19,8 @@ export interface Session {
  */
 export class SessionService {
   private readonly secret = randomBytes(32);
+  /** Groups that were removed, and until when they are refused. */
+  private readonly removedGroups = new Map<string, number>();
   private readonly pending = new Map<string, Session & { expiresAt: number }>();
 
   /**
@@ -65,12 +69,26 @@ export class SessionService {
     this.pending.delete(clientId);
   }
 
+  /**
+   * Forgets the unused sessions of a group, and refuses new ones for a minute.
+   *
+   * The backend may be about to create one for a visitor who just logged out.
+   */
   public removeGroup(group: string): void {
+    const now = Date.now();
+    this.removedGroups.forEach((until, name) => {
+      if (until <= now) this.removedGroups.delete(name);
+    });
+    this.removedGroups.set(group, now + REMOVED_GROUP_TIME);
     for (const session of this.pending.values()) {
       if (session.group === group) {
         this.pending.delete(session.clientId);
       }
     }
+  }
+
+  public isRemovedGroup(group: string): boolean {
+    return (this.removedGroups.get(group) || 0) > Date.now();
   }
 
   public get size(): number {

@@ -55,13 +55,30 @@ describe("HTTP API", () => {
       await publish({ channel: name, message: "x" }).expect(400);
     });
 
-    it("should return 400 for messages that are not strings or exceed 64KB", async () => {
+    it("should return 400 for messages that are not strings or too long", async () => {
       await publish({ channel: "demo", message: { type: "x" } }).expect(400);
       await publish({ channel: "demo", message: "x".repeat(65537) }).expect(400);
     });
   });
 
   describe("GET /api/notifications/:channel", () => {
+    it("should accept messages up to the limit, however they are encoded", async () => {
+      for (const message of ["\u0001".repeat(65536), "ü".repeat(65536)]) {
+        await server.api
+          .post("/api/notifications")
+          .set(auth)
+          .send({ channel: "demo.long", message })
+          .expect(200);
+      }
+    });
+
+    it.each(["1.5", "0", "-3", "abc", "1001"])(
+      "should return 400 for the limit %s",
+      async limit => {
+        await server.api.get(`/api/notifications/demo?limit=${limit}`).set(auth).expect(400);
+      }
+    );
+
     it("should return the latest messages first and respect the limit", async () => {
       const channel = uniqueChannel();
       for (const message of ["one", "two", "three"]) {

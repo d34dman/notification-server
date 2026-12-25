@@ -30,6 +30,7 @@ export async function startServer(overrides: Partial<ServerConfig> = {}): Promis
     tokenTtl: 60,
     authTimeout: 5,
     connectionMaxAge: 900,
+    heartbeatInterval: 30,
     ...overrides,
   });
   const { port, wsPort } = await server.start();

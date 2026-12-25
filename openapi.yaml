@@ -11,8 +11,7 @@ info:
 
     ## Rate limits
     Requests with a valid API key are not limited. All others are limited to 100 requests
-    a minute per IP address. A server that runs without an API key also limits writes to
-    30 a minute. `RateLimit-*` headers are part of limited responses.
+    a minute per IP address, of which 30 may be writes. The answer is then 429. `RateLimit-*` headers are part of limited responses.
 servers:
   - url: http://localhost:3000
     description: Development server
@@ -67,6 +66,12 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: The group was removed less than a minute ago
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /api/sessions/{clientId}:
     delete:
       summary: Remove a client
@@ -87,7 +92,7 @@ paths:
       summary: Remove all clients of a group
       description: |
         Closes all their connections at once and makes their unused tokens invalid. New
-        sessions with the same group are still possible.
+        sessions with the same group are refused for one minute.
       parameters:
         - name: group
           in: path
@@ -102,7 +107,7 @@ paths:
   /api/notifications:
     post:
       summary: Publish a message
-      description: Succeeds even if nobody follows the channel.
+      description: Succeeds even if nobody follows the channel, or the history cannot be stored.
       requestBody:
         required: true
         content:
@@ -128,8 +133,12 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "500":
-          $ref: "#/components/responses/ServerError"
+        "413":
+          description: The body is larger than 400KB
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /api/notifications/{channel}:
     get:
       summary: Get the latest messages of a channel
@@ -179,6 +188,9 @@ paths:
                     properties:
                       totalClients:
                         type: integer
+                      pendingClients:
+                        type: integer
+                        description: Connections that have not sent a valid token yet.
                   memory:
                     type: object
                     description: Memory use in MB.

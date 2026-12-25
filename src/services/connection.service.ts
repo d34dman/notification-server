@@ -18,7 +18,8 @@ interface Connection extends Session {
   isAlive: boolean;
 }
 
-const HEARTBEAT_INTERVAL = 30 * 1000;
+// How long a refused client may take to close the connection.
+const REFUSED_GRACE_TIME = 1000;
 
 /**
  * Holds the open WebSocket connections and delivers notifications to them.
@@ -26,6 +27,7 @@ const HEARTBEAT_INTERVAL = 30 * 1000;
 export class ConnectionManager {
   private readonly connections = new Map<string, Connection>();
   private readonly channels = new Map<string, Set<Connection>>();
+  private readonly pending = new Set<WebSocket>();
   private readonly heartbeat: NodeJS.Timeout;
 
   /**
@@ -33,36 +35,45 @@ export class ConnectionManager {
    * @param authTimeout Seconds a new connection has to send its token.
    * @param maxAge Seconds until a connection is closed, so that the backend
    *   checks access again when the client comes back.
+   * @param heartbeatInterval Seconds between two checks for dead connections.
    */
   constructor(
     private readonly sessions: SessionService,
     private readonly authTimeout: number,
-    private readonly maxAge: number
+    private readonly maxAge: number,
+    heartbeatInterval: number
   ) {
-    this.heartbeat = setInterval(() => this.checkHeartbeats(), HEARTBEAT_INTERVAL);
+    this.heartbeat = setInterval(() => this.checkHeartbeats(), heartbeatInterval * 1000);
   }
 
   public handleConnection(ws: WebSocket): void {
-    const timer = setTimeout(
-      () => ws.close(CloseCode.Unauthorized, "Authentication timeout"),
-      this.authTimeout * 1000
-    );
+    this.pending.add(ws);
+    let timer: NodeJS.Timeout;
+    const refuse = (reason: string) => {
+      ws.close(CloseCode.Unauthorized, reason);
+      timer = setTimeout(() => ws.terminate(), REFUSED_GRACE_TIME);
+    };
+    timer = setTimeout(() => refuse("Authentication timeout"), this.authTimeout * 1000);
     ws.on("error", error => logger.debug(`[WS] Connection error: ${error.message}`));
-    ws.on("close", () => clearTimeout(timer));
+    ws.on("close", () => {
+      clearTimeout(timer);
+      this.pending.delete(ws);
+    });
     // Only the first message matters. Everything a client may receive was
     // decided when the backend created the session.
     ws.once("message", data => {
-      clearTimeout(timer);
       // The timeout may have started to close the connection already.
       if (ws.readyState !== WebSocket.OPEN) {
         return;
       }
+      clearTimeout(timer);
       const session = this.sessions.consume(readToken(data));
       if (!session) {
         logger.debug("[WS] Refused a connection without a valid token");
-        ws.close(CloseCode.Unauthorized, "Invalid token");
+        refuse("Invalid token");
         return;
       }
+      this.pending.delete(ws);
       this.accept(ws, session);
     });
   }
@@ -98,8 +109,8 @@ export class ConnectionManager {
     return this.closeAll([...this.connections.values()].filter(c => c.group === group));
   }
 
-  public getStats(): { totalClients: number } {
-    return { totalClients: this.connections.size };
+  public getStats(): { totalClients: number; pendingClients: number } {
+    return { totalClients: this.connections.size, pendingClients: this.pending.size };
   }
 
   public stop(): void {
@@ -174,6 +185,9 @@ export class ConnectionManager {
       }
       connection.isAlive = false;
       connection.ws.ping();
+      // Browsers hide the ping above from scripts. This one lets a page notice
+      // that its connection is dead.
+      connection.ws.send(JSON.stringify({ type: "ping" }));
     }
   }
 }

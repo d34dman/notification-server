@@ -15,6 +15,8 @@ export interface ServerConfig {
   authTimeout: number;
   /** Seconds until a WebSocket connection is closed. */
   connectionMaxAge: number;
+  /** Seconds between two checks for dead WebSocket connections. */
+  heartbeatInterval: number;
 }
 
 /**
@@ -30,23 +32,31 @@ export function parseCorsOrigins(corsOrigin: string | undefined): string[] | tru
     .filter(origin => origin.length > 0);
 }
 
+/**
+ * Parses the TRUST_PROXY value: a number of proxies, or addresses and subnets.
+ */
+export function parseTrustProxy(value: string | undefined): string | number | undefined {
+  // "10.0.0.0/8" must not become 10 proxies, or clients could fake their IP.
+  return value && /^\d+$/.test(value) ? Number(value) : value || undefined;
+}
+
 function positiveInt(value: string | undefined, fallback: number): number {
   const parsed = parseInt(value || "", 10);
   return parsed > 0 ? parsed : fallback;
 }
 
 export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfig {
-  const proxyHops = parseInt(env.TRUST_PROXY || "", 10);
   return {
     port: positiveInt(env.PORT, 3000),
     wsPort: positiveInt(env.WS_PORT, 8080),
     redisUrl: env.REDIS_URL || "redis://localhost:6379",
     apiKey: env.API_KEY || undefined,
     allowedOrigins: parseCorsOrigins(env.CORS_ORIGIN),
-    trustProxy: isNaN(proxyHops) ? env.TRUST_PROXY || undefined : proxyHops,
+    trustProxy: parseTrustProxy(env.TRUST_PROXY),
     historyTtl: positiveInt(env.HISTORY_TTL, 7 * 24 * 60 * 60),
     tokenTtl: 60,
     authTimeout: 5,
     connectionMaxAge: 15 * 60,
+    heartbeatInterval: 30,
   };
 }

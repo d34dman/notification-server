@@ -38,6 +38,7 @@ channels:
         oneOf:
           - $ref: "#/components/messages/Connected"
           - $ref: "#/components/messages/Notification"
+          - $ref: "#/components/messages/Ping"
 components:
   messages:
     Auth:
@@ -65,6 +66,14 @@ components:
             type: integer
             description: Seconds until the server closes this connection.
             examples: [900]
+    Ping:
+      description: Sent every 30 seconds, so that clients can notice a dead connection.
+      payload:
+        type: object
+        required: [type]
+        properties:
+          type:
+            const: ping
     Notification:
       payload:
         type: object
