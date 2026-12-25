@@ -1,5 +1,5 @@
+import { randomUUID } from "crypto";
 import Redis from "ioredis";
-import { v4 as uuidv4 } from "uuid";
 import { NotificationMessage } from "../types";
 import { redisKeys } from "../utils/redis-keys";
 
@@ -15,7 +15,7 @@ export class NotificationService {
   ) {}
 
   public createNotification(channel: string, message: string): NotificationMessage {
-    return { id: uuidv4(), channel, message, timestamp: Date.now() };
+    return { id: randomUUID(), channel, message, timestamp: Date.now() };
   }
 
   public async storeNotification(notification: NotificationMessage): Promise<void> {

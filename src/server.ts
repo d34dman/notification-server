@@ -4,7 +4,7 @@ import { AddressInfo } from "net";
 import { WebSocketServer } from "ws";
 import cors from "cors";
 import helmet from "helmet";
-import rateLimit from "express-rate-limit";
+import { rateLimit } from "express-rate-limit";
 import Redis from "ioredis";
 import { ServerConfig } from "./config";
 import { createApiKeyAuth, hasValidApiKey } from "./middleware/auth.middleware";
