@@ -21,11 +21,13 @@ export function validateEnv(): void {
   // Require API key unless explicitly bypassed
   if (!process.env.API_KEY) {
     if (process.env.UNSAFE_NO_API_KEY === "true") {
-      logger.warn("[AUTH] API_KEY not set — HTTP API endpoints are unprotected (bypassed via UNSAFE_NO_API_KEY)");
+      logger.warn(
+        "[AUTH] API_KEY not set — HTTP API endpoints are unprotected (bypassed via UNSAFE_NO_API_KEY)"
+      );
     } else {
       logger.error(
         "API_KEY is required. Set the API_KEY environment variable, " +
-        "or set UNSAFE_NO_API_KEY=true to bypass (not recommended)."
+          "or set UNSAFE_NO_API_KEY=true to bypass (not recommended)."
       );
       process.exit(1);
     }

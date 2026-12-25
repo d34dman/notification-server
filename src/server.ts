@@ -1,0 +1,199 @@
+import express from "express";
+import { createServer, Server } from "http";
+import { AddressInfo } from "net";
+import { WebSocketServer } from "ws";
+import cors from "cors";
+import helmet from "helmet";
+import rateLimit from "express-rate-limit";
+import Redis from "ioredis";
+import { ServerConfig } from "./config";
+import { createApiKeyAuth } from "./middleware/auth.middleware";
+import { errorHandler } from "./middleware/error.middleware";
+import { NotificationService } from "./services/notification.service";
+import { ConnectionManager } from "./services/connection.service";
+import { logger } from "./utils/logger";
+import { isValidChannelName } from "./utils/validation";
+
+/**
+ * The HTTP API and the WebSocket server.
+ *
+ * All connections live in this process, so run one instance per Redis prefix.
+ */
+export class NotificationServer {
+  private readonly redis: Redis;
+  private readonly notifications: NotificationService;
+  private readonly connections = new ConnectionManager();
+  private readonly http: Server;
+  private wss?: WebSocketServer;
+
+  constructor(private readonly config: ServerConfig) {
+    this.redis = new Redis(config.redisUrl, { lazyConnect: true });
+    this.redis.on("error", error => logger.error(`[REDIS] ${error.message}`));
+    this.notifications = new NotificationService(this.redis, config.historyTtl);
+    this.http = createServer(this.createApp());
+  }
+
+  /**
+   * Starts listening and returns the ports in use.
+   */
+  public async start(): Promise<{ port: number; wsPort: number }> {
+    const { allowedOrigins } = this.config;
+    if (allowedOrigins === true) {
+      logger.warn(
+        "[CORS] CORS is set to allow ALL origins. Set CORS_ORIGIN to restrict in production."
+      );
+    }
+    const wss = new WebSocketServer({
+      port: this.config.wsPort,
+      perMessageDeflate: false, // Disable compression to reduce CPU overhead
+      maxPayload: 8 * 1024,
+      verifyClient: (info, callback) => {
+        if (allowedOrigins === true || allowedOrigins.includes(info.origin)) {
+          callback(true);
+          return;
+        }
+        logger.warn(`Rejected WebSocket connection from unauthorized origin: ${info.origin}`);
+        callback(false, 403, "Origin not allowed");
+      },
+    });
+    this.wss = wss;
+    wss.on("connection", ws => this.connections.handleConnection(ws));
+    await Promise.all([
+      new Promise<void>((resolve, reject) => {
+        wss.once("listening", resolve);
+        wss.once("error", reject);
+      }),
+      new Promise<void>((resolve, reject) => {
+        this.http.once("error", reject);
+        this.http.listen(this.config.port, resolve);
+      }),
+    ]);
+    const port = (this.http.address() as AddressInfo).port;
+    const wsPort = (wss.address() as AddressInfo).port;
+    logger.info(`HTTP server running on port ${port}`);
+    logger.info(`WebSocket server running on port ${wsPort}`);
+    return { port, wsPort };
+  }
+
+  public async stop(): Promise<void> {
+    this.connections.stop();
+    this.wss?.clients.forEach(ws => ws.terminate());
+    this.wss?.close();
+    await new Promise<void>(resolve => {
+      this.http.close(() => resolve());
+      this.http.closeIdleConnections();
+    });
+    this.redis.disconnect();
+  }
+
+  private createApp(): express.Express {
+    const { allowedOrigins, apiKey, trustProxy } = this.config;
+    const app = express();
+    // Needed behind a reverse proxy, so that rate limits and logs use the real IP.
+    if (trustProxy !== undefined) {
+      app.set("trust proxy", trustProxy);
+    }
+
+    app.use(
+      helmet({
+        crossOriginEmbedderPolicy: false,
+        crossOriginResourcePolicy: { policy: "cross-origin" },
+        crossOriginOpenerPolicy: { policy: "same-origin" },
+      })
+    );
+    app.use(
+      cors({
+        origin: allowedOrigins,
+        methods: ["GET", "POST", "DELETE"],
+        allowedHeaders: ["Content-Type", "Authorization", "X-API-Key"],
+        credentials: true,
+      })
+    );
+    app.use(express.json({ limit: "100kb" }));
+
+    const limiter = (max: number) =>
+      rateLimit({
+        windowMs: 60 * 1000,
+        max,
+        standardHeaders: true,
+        legacyHeaders: false,
+        message: { error: "Too many requests, please try again later" },
+      });
+    app.use("/api", limiter(100));
+
+    // Unauthenticated monitoring endpoint
+    app.get("/api/health", (_req, res) => {
+      res.status(200).json({ status: "ok", timestamp: new Date().toISOString() });
+    });
+
+    // All routes below require the API key when one is set.
+    const api = express.Router();
+    api.use(createApiKeyAuth(apiKey));
+    const mutationLimiter = limiter(30);
+    api.post("*", mutationLimiter);
+    api.delete("*", mutationLimiter);
+    this.addRoutes(api);
+    app.use("/api", api);
+    app.use(errorHandler);
+    return app;
+  }
+
+  private addRoutes(api: express.Router): void {
+    api.get("/ws/stats", (_req, res) => {
+      const memory = process.memoryUsage();
+      const toMb = (bytes: number) => Math.round(bytes / 1024 / 1024);
+      res.json({
+        websocket: this.connections.getStats(),
+        memory: {
+          rss: toMb(memory.rss),
+          heapUsed: toMb(memory.heapUsed),
+          heapTotal: toMb(memory.heapTotal),
+          external: toMb(memory.external),
+        },
+        uptime: Math.round(process.uptime()),
+        timestamp: new Date().toISOString(),
+        units: { memory: "MB", uptime: "s" },
+      });
+    });
+
+    // Publishes a message. It is fine if nobody follows the channel.
+    api.post("/notifications", async (req, res) => {
+      const { channel, message } = req.body;
+      if (!channel || !message) {
+        return res.status(400).json({ error: "Channel and message are required" });
+      }
+      if (typeof message !== "string" || message.length > 65536) {
+        return res.status(400).json({ error: "Message must be a string of 64KB or fewer" });
+      }
+      const channelCheck = isValidChannelName(channel);
+      if (!channelCheck.valid) {
+        return res.status(400).json({ error: channelCheck.error });
+      }
+      try {
+        const notification = this.notifications.createNotification(channel, message);
+        await this.notifications.storeNotification(notification);
+        this.connections.broadcast(notification);
+        res.json(notification);
+      } catch (error) {
+        logger.error(`Error publishing notification: ${error}`);
+        res.status(500).json({ error: "Failed to publish notification" });
+      }
+    });
+
+    // Returns the latest messages of a channel, newest first.
+    api.get("/notifications/:channel", async (req, res) => {
+      const { channel } = req.params;
+      const channelCheck = isValidChannelName(channel);
+      if (!channelCheck.valid) {
+        return res.status(400).json({ error: channelCheck.error });
+      }
+      const limit = Math.max(1, Math.min(Number(req.query.limit) || 10, 1000));
+      try {
+        res.json(await this.notifications.getNotifications(channel, limit));
+      } catch (error) {
+        logger.error(`Error getting notifications: ${error}`);
+        res.status(500).json({ error: "Failed to get notifications" });
+      }
+    });
+  }
+}

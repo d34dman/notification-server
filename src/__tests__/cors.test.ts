@@ -1,19 +1,9 @@
+import { parseCorsOrigins } from "../config";
+
 /**
  * Test CORS configuration parsing
  */
 describe("CORS Configuration", () => {
-  // Helper function to mimic the parseCorsOrigins function from index.ts
-  const parseCorsOrigins = (corsOrigin: string): string[] | boolean => {
-    if (!corsOrigin || corsOrigin === "*") {
-      return true; // Allow all origins
-    }
-    // Split by comma and trim whitespace
-    return corsOrigin
-      .split(",")
-      .map(origin => origin.trim())
-      .filter(origin => origin.length > 0);
-  };
-
   describe("parseCorsOrigins", () => {
     it("should return true for wildcard", () => {
       expect(parseCorsOrigins("*")).toBe(true);
