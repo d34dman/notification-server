@@ -39,7 +39,7 @@ sequenceDiagram
 
 ## Setup
 
-You need Node.js 18 or later and Redis 6 or later.
+You need Node.js 22.13 or later and Redis 6 or later.
 
 ```bash
 npm install

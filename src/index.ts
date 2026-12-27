@@ -5,7 +5,7 @@ import { configFromEnv } from "./config";
 import { NotificationServer } from "./server";
 import { getVersionInfo } from "./version";
 
-dotenv.config();
+dotenv.config({ quiet: true });
 validateEnv();
 logger.level = process.env.LOG_LEVEL || "info";
 

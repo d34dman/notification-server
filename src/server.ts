@@ -151,8 +151,8 @@ export class NotificationServer {
     const api = express.Router();
     api.use(createApiKeyAuth(apiKey));
     const mutationLimiter = limiter(30);
-    api.post("*", mutationLimiter);
-    api.delete("*", mutationLimiter);
+    api.post("/{*path}", mutationLimiter);
+    api.delete("/{*path}", mutationLimiter);
     // Only now, so that nobody can make the server parse JSON without a limit.
     // JSON may need 6 bytes for one character of a message.
     api.use(express.json({ limit: "400kb" }));
@@ -183,7 +183,7 @@ export class NotificationServer {
     // Creates a session that may follow the given channels. The backend decides
     // who may follow what, before it calls this.
     api.post("/sessions", (req, res) => {
-      const { channels, group } = req.body;
+      const { channels, group } = req.body ?? {};
       if (!Array.isArray(channels) || !channels.length || channels.length > MAX_CHANNELS) {
         return res
           .status(400)
@@ -218,7 +218,7 @@ export class NotificationServer {
 
     // Publishes a message. It is fine if nobody follows the channel.
     api.post("/notifications", async (req, res) => {
-      const { channel, message } = req.body;
+      const { channel, message } = req.body ?? {};
       if (!channel || !message) {
         return res.status(400).json({ error: "Channel and message are required" });
       }

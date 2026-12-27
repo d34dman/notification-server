@@ -1,5 +1,5 @@
 # Build stage
-FROM node:18-alpine AS builder
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS builder
 
 WORKDIR /app
 
@@ -15,18 +15,23 @@ COPY . .
 # Build TypeScript
 RUN npm run build
 
+# Keep only what the server needs at runtime
+RUN npm prune --omit=dev
+
 # Production stage
-FROM node:18-alpine
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 
 WORKDIR /app
 
-# Copy package files
-COPY package*.json ./
+# Get security fixes that are newer than the base image
+RUN apk upgrade --no-cache
 
-# Install production dependencies only
-RUN npm ci --omit=dev
+# The server does not need npm, and its bundled packages show up in security scans
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
-# Copy built files from builder
+# Copy the built files and production dependencies from builder
+COPY --from=builder /app/package.json ./
+COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 
 # Create a non-root user

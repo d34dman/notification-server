@@ -21,7 +21,7 @@ services:
     restart: unless-stopped
 
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     # Redis is only accessible within the Docker network; not exposed to the host.
     volumes:
       - redis-data:/data

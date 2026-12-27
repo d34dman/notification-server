@@ -34,6 +34,13 @@ describe("HTTP API", () => {
     });
   });
 
+  it.each(["/api/notifications", "/api/sessions"])(
+    "should return 400 for POST %s without a body",
+    async path => {
+      await server.api.post(path).set(auth).expect(400);
+    }
+  );
+
   describe("POST /api/notifications", () => {
     const publish = (body: object) => server.api.post("/api/notifications").set(auth).send(body);
 

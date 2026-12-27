@@ -9,7 +9,7 @@ interface ValidationResult {
 }
 
 // Channel names: alphanumeric, hyphens, underscores, dots, forward slashes. 1-128 chars.
-// eslint-disable-next-line no-useless-escape
+
 const CHANNEL_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._\-/]{0,127}$/;
 
 export function isValidChannelName(name: string): ValidationResult {

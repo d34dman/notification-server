@@ -37,7 +37,9 @@ needs its own 2.0.0 with this server.
 - **BREAKING:** publishing works for every channel, and the history of an unused channel is
   an empty list instead of a 404
 - **BREAKING:** Docker Compose uses the ports 3001 and 8081, and needs `API_KEY`
-- **BREAKING:** Node.js 18 or later is required
+- **BREAKING:** Node.js 22.13 or later is required
+- Updated all dependencies, among them Express 5, helmet 9 and ioredis 6
+- The Docker image uses Node.js 26 and no longer contains npm; Docker Compose uses Redis 8
 - `Cross-Origin-Opener-Policy` changed from `unsafe-none` to `same-origin`
 - Message history expires after 7 days without a new message
 - Error responses no longer contain internal details
