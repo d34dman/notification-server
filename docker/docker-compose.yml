@@ -1,28 +1,17 @@
-version: "3.8"
-
 services:
   notification-server:
-    image: ghcr.io/d34dman/notification-server:main
+    image: ghcr.io/d34dman/notification-server:2.0
     ports:
       - "3000:3000"  # HTTP API
-      - "8080:8080"  # WebSocket for real-time notifications
+      - "8080:8080"  # WebSocket
     environment:
-      - REDIS_URL=redis://redis:6379
-      - WS_PORT=8080
-      - CORS_ORIGIN=*
       - PORT=3000
-    networks:
-      - notification-network
+      - WS_PORT=8080
+      - REDIS_URL=redis://redis:6379
+      - API_KEY=${API_KEY:?Set API_KEY}
+      - CORS_ORIGIN=${CORS_ORIGIN:-*}
     depends_on:
       - redis
 
   redis:
-    image: redis:alpine
-    ports:
-      - "6379:6379"
-    networks:
-      - notification-network
-
-networks:
-  notification-network:
-    driver: bridge 
+    image: redis:8-alpine

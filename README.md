@@ -1,354 +1,147 @@
 # Notification Server
 
-A real-time notification server that provides secure WebSocket-based pub/sub functionality with HTTP-based access control.
+Tells browsers that something changed. A backend publishes short messages to channels
+over HTTP, and browsers receive them over a WebSocket.
 
-## Features
+- The backend decides who may follow which channel. The server does not know users.
+- Messages are delivered to connected clients only. One may get lost, so treat a message
+  as a hint to fetch again, and keep a slow poll as a backup.
 
-- **Secure Client Management**
-  - Client ID generation and validation
-  - Client metadata support
-  - Automatic client ID expiration
+There is a ready-made client for Drupal: the
+[Notification Server module](https://www.drupal.org/project/notification_server).
 
-- **Channel Management**
-  - Channel creation with access control rules
-  - Channel access control (grant/revoke)
-  - Maximum subscriber limits
-  - Client pattern-based access rules
+## How it works
 
-- **WebSocket Communication**
-  - Real-time notifications
-  - WebSocket-only subscription model
-  - Connection status tracking
-  - Automatic reconnection support
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant A as Your backend
+    participant N as Notification Server
+    B->>A: I want to follow news.sports
+    A->>A: May this visitor do that?
+    A->>N: POST /api/sessions (API key, channels, group)
+    N-->>A: token, valid for 60 seconds
+    A-->>B: token
+    B->>N: open WebSocket, send {"type":"auth","token":"…"}
+    N-->>B: {"type":"connected", …}
+    A->>N: POST /api/notifications (API key, channel, message)
+    N-->>B: {"type":"notification", …}
+```
 
-- **Access Control**
-  - HTTP-based access management
-  - Channel-level access control
-  - Client-specific permissions
-  - Access pattern validation
-
-## Architecture
-
-The system consists of two main components:
-
-1. **HTTP API** (`openapi.yaml`)
-   - Client management
-   - Channel creation and access control
-   - Notification publishing
-   - History retrieval
-
-2. **WebSocket API** (`asyncapi.yaml`)
-   - Real-time notifications
-   - Subscription management
-   - Connection handling
-   - Error reporting
+- **Session**: a list of channels that one connection may receive. To follow other
+  channels, create a new session and connect again.
+- **Token**: opens one connection, once. Send it as the first message within 5 seconds.
+  It never belongs in a URL, because URLs end up in logs.
+- **15 minutes**: a connection is closed after that time. The browser asks your backend
+  for a new session, so access is checked again.
+- **Group**: an optional ID that you choose, such as a hash of the login session. One
+  call closes all connections of the group, for example on logout.
 
 ## Setup
 
-### Prerequisites
+You need Node.js 22.13 or later and Redis 6 or later.
 
-- Node.js (v16 or later)
-- Redis (v6 or later)
-- npm or yarn
+```bash
+npm install
+cp .env.example .env   # set API_KEY and REDIS_URL
+npm run build
+npm start
+```
 
-### Installation
+With Docker: `API_KEY=change-me docker compose up`. The API is then on port 3001 and the
+WebSocket on port 8081.
 
-1. Clone the repository:
-   ```bash
-   git clone <repository-url>
-   cd notification-server
-   ```
+### Environment variables
 
-2. Install dependencies:
-   ```bash
-   npm install
-   ```
+| Variable | Default | Description |
+|---|---|---|
+| `PORT` | required | HTTP port |
+| `WS_PORT` | required | WebSocket port |
+| `REDIS_URL` | required | Redis connection URL |
+| `API_KEY` | required | Secret that backends send with every call |
+| `UNSAFE_NO_API_KEY` | `false` | `true` starts the server without an API key |
+| `CORS_ORIGIN` | `*` | Allowed origins, comma-separated |
+| `TRUST_PROXY` | unset | Number of reverse proxies, or their addresses or subnets |
+| `LOG_LEVEL` | `info` | `error`, `warn`, `info` or `debug` |
+| `REDIS_KEY_PREFIX` | `notification-server` | Prefix of all Redis keys |
+| `HISTORY_TTL` | `604800` | Seconds until the history of a quiet channel is dropped |
 
-3. Configure environment variables:
-   ```bash
-   cp env.example .env
-   # Edit .env with your configuration
-   ```
+## HTTP API
 
-4. Start Redis:
-   ```bash
-   redis-server
-   ```
+Send the API key as `X-API-Key: <key>` or `Authorization: Bearer <key>`. Details are in
+`openapi.yaml`.
 
-5. Start the server:
-   ```bash
-   npm start
-   ```
+| Call | Purpose |
+|---|---|
+| `POST /api/sessions` | Create a session: `{"channels": ["news.sports"], "group": "abc"}` |
+| `DELETE /api/sessions/{clientId}` | Close one client |
+| `DELETE /api/groups/{group}` | Close all clients of a group |
+| `POST /api/notifications` | Publish: `{"channel": "news.sports", "message": "text"}` |
+| `GET /api/notifications/{channel}` | Latest messages, up to 1000 are kept |
+| `GET /api/ws/stats` | Number of connections, memory and uptime |
+| `GET /api/health` | Health check, without API key |
 
-## Testing
+- Channel names have 1 to 128 letters, numbers and `.` `_` `-` `/`, and start with a
+  letter or number.
+- Messages are strings of up to 65,536 characters. Encode anything else as JSON.
+- Publishing also works while Redis is down. Only the history is missing then.
+- A removed group cannot get new sessions for one minute.
+- Requests with a valid API key are not rate limited. All others are limited to 100
+  requests a minute per IP address, of which 30 may be writes.
 
-⚠️ **Important**: The test suite includes E2E tests that require a running server and Redis instance.
+```bash
+curl -X POST http://localhost:3000/api/sessions \
+  -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
+  -d '{"channels": ["news.sports"]}'
 
-For development and testing, see the [Development > Running Tests](#running-tests) section for detailed setup instructions.
+curl -X POST http://localhost:3000/api/notifications \
+  -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
+  -d '{"channel": "news.sports", "message": "Hello"}'
+```
 
-## API Documentation
+## WebSocket
 
-### HTTP API
+Details are in `asyncapi.yaml`.
 
-The HTTP API is documented in `openapi.yaml` and provides the following endpoints:
-
-- **Client Management**
-  - `POST /api/clients` - Generate a new client ID
-  - `GET /api/clients/{clientId}` - Validate a client ID
-  - `DELETE /api/clients/{clientId}` - Delete a client and all its data
-
-- **Channel Management**
-  - `POST /api/channels` - Create a new channel
-  - `POST /api/channels/{channel}/access/{clientId}` - Grant channel access
-  - `DELETE /api/channels/{channel}/access/{clientId}` - Revoke channel access
-
-- **Notification Management**
-  - `POST /api/notifications` - Publish a notification
-  - `GET /api/notifications/{channel}` - Get notification history
-
-### WebSocket API
-
-The WebSocket API is documented in `asyncapi.yaml` and supports the following message types:
-
-- **Connection Messages**
-  ```json
-  {
-    "type": "connection",
-    "clientId": "client123",
-    "metadata": {
-      "userAgent": "Demo Client",
-      "environment": "development"
-    }
+```javascript
+const ws = new WebSocket("wss://notifications.example.com");
+ws.onopen = () => ws.send(JSON.stringify({ type: "auth", token }));
+ws.onmessage = event => {
+  const message = JSON.parse(event.data);
+  if (message.type === "notification") {
+    console.log(message.channel, message.data.message);
   }
-  ```
-
-- **Subscription Messages**
-  ```json
-  {
-    "type": "subscription",
-    "action": "subscribe",
-    "channel": "channel1"
-  }
-  ```
-
-- **Notification Messages**
-  ```json
-  {
-    "type": "notification",
-    "data": {
-      "channel": "channel1",
-      "message": "Hello, world!",
-      "timestamp": "2024-03-20T12:00:00Z",
-      "metadata": {
-        "priority": "high",
-        "tags": ["important"]
-      }
-    }
-  }
-  ```
-
-## Security
-
-- Client IDs are required for WebSocket connections
-- Channel access is controlled via HTTP API
-- Client IDs expire after a configurable period
-- Channel access can be revoked at any time
-- Access patterns can be restricted using regex patterns
-- **CORS Configuration**: Supports single or multiple allowed origins
-
-## CORS Configuration
-
-The server supports flexible CORS configuration for both HTTP API and WebSocket connections:
-
-### **Single Origin**
-```bash
-CORS_ORIGIN=http://localhost:3000
+};
 ```
 
-### **Multiple Origins** (comma-separated)
-```bash
-CORS_ORIGIN=http://localhost:3000,https://app.example.com,https://admin.example.com
-```
+| Close code | Meaning | What to do |
+|---|---|---|
+| 4001 | No valid token | Get a new token, wait longer after each failure |
+| 4002 | The 15 minutes are over | Get a new token |
+| 4003 | The backend removed the client | Ask the backend again, it may refuse now |
 
-### **Allow All Origins** (default, use with caution in production)
-```bash
-CORS_ORIGIN=*
-```
+Reconnect after any other code as well, with growing and slightly random waits.
 
-### **Environment Examples**
+## Production
 
-**Development**: Multiple local development servers
-```bash
-CORS_ORIGIN=http://localhost:3000,http://localhost:3001,http://localhost:8080
-```
-
-**Production**: Specific trusted domains
-```bash
-CORS_ORIGIN=https://app.yourcompany.com,https://admin.yourcompany.com
-```
-
-## Usage Example
-
-1. Generate a client ID:
-   ```bash
-   curl -X POST http://localhost:3111/api/clients \
-     -H "Content-Type: application/json" \
-     -d '{"metadata": {"userAgent": "Demo Client"}}'
-   ```
-
-2. Create a channel:
-   ```bash
-   curl -X POST http://localhost:3111/api/channels \
-     -H "Content-Type: application/json" \
-     -d '{
-       "channel": "demo",
-       "rules": {
-         "maxSubscribers": 100,
-         "allowedClients": ["client123"],
-         "allowedPatterns": ["client.*"]
-       }
-     }'
-   ```
-
-3. Connect via WebSocket:
-   ```javascript
-   const ws = new WebSocket('ws://localhost:8080?clientId=client123');
-   
-   ws.onmessage = (event) => {
-     const data = JSON.parse(event.data);
-     if (data.type === 'notification') {
-       console.log('Received notification:', data.data);
-     }
-   };
-   
-   // Subscribe to a channel
-   ws.send(JSON.stringify({
-     type: 'subscription',
-     action: 'subscribe',
-     channel: 'demo'
-   }));
-   ```
+- Put a reverse proxy with TLS in front of both ports, and set `TRUST_PROXY`.
+- Keep the HTTP port private if only your backend uses it. Browsers need the WebSocket
+  port only.
+- Set `CORS_ORIGIN` to your sites, and protect Redis with a password.
+- Run one instance. Connections and sessions are kept in its memory, so a second instance
+  behind the same address would not deliver every message.
+- Use one server for each site or environment, or make sure that channel names differ.
+  Everybody with the API key can publish to every channel.
 
 ## Development
 
-### Running Tests
-
-The project includes comprehensive E2E tests that require both the notification server and Redis to be running.
-
-#### **Prerequisites for Testing**
-- Redis server running on port 6379
-- Notification server running on ports 3000 (HTTP) and 8080 (WebSocket)
-
-#### **Option 1: Manual Test Setup**
-
-1. **Start Redis:**
-   ```bash
-   # Using Docker
-   docker run -d --name test-redis -p 6379:6379 redis:7-alpine
-   
-   # Or using local Redis installation
-   redis-server
-   ```
-
-2. **Start the Notification Server:**
-   ```bash
-   # In a separate terminal
-   PORT=3000 WS_PORT=8080 REDIS_URL=redis://localhost:6379 npm run dev
-   ```
-
-3. **Run Tests:**
-   ```bash
-   # In another terminal
-   npm test
-   ```
-
-4. **Cleanup:**
-   ```bash
-   # Stop Redis container
-   docker stop test-redis && docker rm test-redis
-   
-   # Stop the dev server (Ctrl+C in the dev terminal)
-   ```
-
-#### **Option 2: Test Script** (Coming Soon)
 ```bash
-# Future enhancement - automated test setup
-npm run test:e2e
-```
-
-#### **Test Types**
-- **HTTP API E2E Tests**: Test all REST endpoints (25 tests)
-- **WebSocket E2E Tests**: Test real-time functionality (5 tests)
-- **CORS Configuration Tests**: Test multiple origin support (8 tests)
-
-#### **Unit Tests Only**
-To run only unit tests without E2E requirements:
-```bash
-# Run specific test files
-npm test -- src/__tests__/cors.test.ts
-```
-
-### Linting
-
-```bash
+npm test             # needs Redis at REDIS_URL, default redis://localhost:6379
 npm run lint
+npm run dev          # restarts on changes
+npm run demo:client  # demo page, see demo/client/README.md
 ```
-
-### Building
-
-```bash
-npm run build
-```
-
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Commit your changes
-4. Push to the branch
-5. Create a Pull Request
 
 ## License
 
-MIT License - see LICENSE file for details
-
-## Channel Management
-
-### Create Channel
-```bash
-curl -X POST http://localhost:3000/api/channels \
-  -H "Content-Type: application/json" \
-  -d '{
-    "channel": "my-channel",
-    "rules": {
-      "isPublic": true,
-      "allowedClientIds": ["client1", "client2"],
-      "maxSubscribers": 100
-    }
-  }'
-```
-
-### Delete Channel
-```bash
-curl -X DELETE http://localhost:3000/api/channels/my-channel
-```
-
-### Error Handling
-- Channel creation will fail with a 409 status if the channel already exists
-- Channel deletion will fail with a 404 status if the channel doesn't exist
-- Both operations require a valid channel name
-
-### Client Management
-```bash
-# Generate a new client ID
-curl -X POST http://localhost:3000/api/clients \
-  -H "Content-Type: application/json" \
-  -d '{"metadata": {"userAgent": "Demo Client"}}'
-
-# Delete a client and all its data
-curl -X DELETE http://localhost:3000/api/clients/client123
-``` 
-
-### Architecture
-
-![Sequence Diagram](./docs/notification-server-sequence-diagram.svg)
+MIT, see `LICENSE`.

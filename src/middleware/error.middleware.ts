@@ -5,16 +5,21 @@ export interface AppError extends Error {
   statusCode?: number;
 }
 
-export function errorHandler(err: AppError, req: Request, res: Response, next: NextFunction): void {
+export function errorHandler(
+  err: AppError,
+  req: Request,
+  res: Response,
+  _next: NextFunction
+): void {
   const statusCode = err.statusCode || 500;
 
-  logger.error(`Error: ${err.message}`, {
+  logger.log(statusCode >= 500 ? "error" : "debug", `Error: ${err.message}`, {
     path: req.path,
     method: req.method,
     statusCode,
   });
 
   res.status(statusCode).json({
-    error: err.message || "Internal Server Error",
+    error: statusCode >= 500 ? "Internal Server Error" : err.message || "Internal Server Error",
   });
 }

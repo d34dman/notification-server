@@ -1,197 +1,99 @@
 asyncapi: 2.6.0
 info:
   title: Notification Server WebSocket API
+  version: 2.0.0
   description: |
-    WebSocket API for real-time notifications.
-    This API handles WebSocket connections and real-time message delivery.
-  version: 1.0.0
-  contact:
-    email: support@example.com
+    Delivers messages to browsers.
 
+    ## Connection
+    1. The backend creates a session with `POST /api/sessions` and passes the token on.
+    2. The client opens the WebSocket and sends the token as its first message within 5
+       seconds. The token never belongs in the URL.
+    3. The server answers `connected` and then sends the messages of the session's
+       channels. It ignores everything else the client sends.
+
+    ## Close codes
+    | Code | Meaning |
+    |------|---------|
+    | 4001 | The first message held no valid token, or came too late |
+    | 4002 | The connection reached its maximum age of 15 minutes |
+    | 4003 | The backend removed the client or its group |
+
+    Client messages may have up to 8KB.
 servers:
   development:
     url: ws://localhost:8080
     protocol: ws
-    description: Development WebSocket server
-
 channels:
   /:
-    description: Root WebSocket connection endpoint
+    publish:
+      operationId: authenticate
+      summary: The first and only message from client to server
+      message:
+        $ref: "#/components/messages/Auth"
     subscribe:
-      operationId: handleWebSocketConnection
+      operationId: receive
+      summary: Messages from server to client
       message:
         oneOf:
-          - $ref: '#/components/messages/ConnectionMessage'
-          - $ref: '#/components/messages/SubscriptionMessage'
-          - $ref: '#/components/messages/NotificationMessage'
-          - $ref: '#/components/messages/ErrorMessage'
-          - $ref: '#/components/messages/AccessControlMessage'
-
+          - $ref: "#/components/messages/Connected"
+          - $ref: "#/components/messages/Notification"
+          - $ref: "#/components/messages/Ping"
 components:
   messages:
-    ConnectionMessage:
-      name: ConnectionMessage
-      title: WebSocket Connection Message
-      summary: Initial connection message with client ID
+    Auth:
       payload:
         type: object
-        required:
-          - type
-          - clientId
+        required: [type, token]
         properties:
           type:
+            const: auth
+          token:
             type: string
-            enum: [connection]
-            description: Message type identifier
-          clientId:
-            type: string
-            description: Unique client identifier
-          metadata:
-            type: object
-            description: Additional client metadata
-            properties:
-              userAgent:
-                type: string
-                description: Client user agent
-              environment:
-                type: string
-                description: Client environment
-
-    SubscriptionMessage:
-      name: SubscriptionMessage
-      title: Subscription Management Message
-      summary: Message for managing channel subscriptions
+            description: Token from `POST /api/sessions`. Works once, for 60 seconds.
+    Connected:
       payload:
         type: object
-        required:
-          - type
-          - action
-          - channel
+        required: [type, channels, expiresIn]
         properties:
           type:
-            type: string
-            enum: [subscription]
-            description: Message type identifier
-          action:
-            type: string
-            enum: [subscribe, unsubscribe]
-            description: Subscription action to perform
-          channel:
-            type: string
-            description: Channel name to subscribe/unsubscribe from
-          result:
-            type: boolean
-            description: Result of the subscription action
-          message:
-            type: string
-            description: Additional information about the result
-
-    NotificationMessage:
-      name: NotificationMessage
-      title: Notification Message
-      summary: Real-time notification message
-      payload:
-        type: object
-        required:
-          - type
-          - data
-        properties:
-          type:
-            type: string
-            enum: [notification]
-            description: Message type identifier
-          data:
-            $ref: '#/components/schemas/Notification'
-
-    ErrorMessage:
-      name: ErrorMessage
-      title: Error Message
-      summary: Error response message
-      payload:
-        type: object
-        required:
-          - type
-          - message
-        properties:
-          type:
-            type: string
-            enum: [error]
-            description: Message type identifier
-          message:
-            type: string
-            description: Error message
-          code:
-            type: integer
-            description: Error code
-          details:
-            type: object
-            description: Additional error details
-
-    AccessControlMessage:
-      name: AccessControlMessage
-      title: Access Control Message
-      summary: Message for managing channel access
-      payload:
-        type: object
-        required:
-          - type
-          - action
-          - channel
-          - clientId
-        properties:
-          type:
-            type: string
-            enum: [access]
-            description: Message type identifier
-          action:
-            type: string
-            enum: [grant, revoke]
-            description: Access control action
-          channel:
-            type: string
-            description: Channel name
-          clientId:
-            type: string
-            description: Target client ID
-          result:
-            type: boolean
-            description: Result of the access control action
-          message:
-            type: string
-            description: Additional information about the result
-
-  schemas:
-    Notification:
-      type: object
-      required:
-        - channel
-        - message
-      properties:
-        channel:
-          type: string
-          description: Channel name
-        message:
-          type: string
-          description: Notification message content
-        timestamp:
-          type: string
-          format: date-time
-          description: Message timestamp
-        metadata:
-          type: object
-          description: Additional message metadata
-          properties:
-            priority:
+            const: connected
+          channels:
+            type: array
+            items:
               type: string
-              enum: [low, medium, high]
-              description: Message priority
-            tags:
-              type: array
-              items:
+          expiresIn:
+            type: integer
+            description: Seconds until the server closes this connection.
+            examples: [900]
+    Ping:
+      description: Sent every 30 seconds, so that clients can notice a dead connection.
+      payload:
+        type: object
+        required: [type]
+        properties:
+          type:
+            const: ping
+    Notification:
+      payload:
+        type: object
+        required: [type, channel, data]
+        properties:
+          type:
+            const: notification
+          channel:
+            type: string
+          data:
+            type: object
+            required: [id, channel, message, timestamp]
+            properties:
+              id:
                 type: string
-              description: Message tags
-
-  securitySchemes:
-    none:
-      type: none
-      description: No security required for WebSocket connections 
+                format: uuid
+              channel:
+                type: string
+              message:
+                type: string
+              timestamp:
+                type: integer
+                description: Unix time in milliseconds.

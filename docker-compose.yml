@@ -1,39 +1,33 @@
-version: "3.8"
-
 services:
   notification-server:
     build:
       context: .
       dockerfile: Dockerfile
     ports:
-      - "3000:3000"
-      - "8080:8080"
+      - "3001:3000"
+      - "8081:8080"
     environment:
       - PORT=3000
       - WS_PORT=8080
       - REDIS_URL=redis://redis:6379
-      - LOG_LEVEL=info
+      - API_KEY=${API_KEY:?Set API_KEY}
+      - CORS_ORIGIN=${CORS_ORIGIN:-*}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
     depends_on:
       redis:
         condition: service_healthy
     networks:
       - notification-network
     restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/api/health"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
 
   redis:
-    image: redis:7-alpine
-    ports:
-      - "6379:6379"
+    image: redis:8-alpine
+    # Redis is only accessible within the Docker network; not exposed to the host.
     volumes:
       - redis-data:/data
     networks:
       - notification-network
+    # For production, add: --requirepass your-redis-password
     command: redis-server --appendonly yes
     restart: unless-stopped
     healthcheck:
@@ -45,9 +39,8 @@ services:
 networks:
   notification-network:
     driver: bridge
-    internal: true
 
 volumes:
   redis-data:
     labels:
-      - "com.notification-server.volume=redis-data" 
+      - "com.notification-server.volume=redis-data"

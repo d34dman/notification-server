@@ -1,19 +1,6 @@
-/**
- * Test CORS configuration parsing
- */
-describe("CORS Configuration", () => {
-  // Helper function to mimic the parseCorsOrigins function from index.ts
-  const parseCorsOrigins = (corsOrigin: string): string[] | boolean => {
-    if (!corsOrigin || corsOrigin === "*") {
-      return true; // Allow all origins
-    }
-    // Split by comma and trim whitespace
-    return corsOrigin
-      .split(",")
-      .map(origin => origin.trim())
-      .filter(origin => origin.length > 0);
-  };
+import { parseCorsOrigins, parseTrustProxy } from "../config";
 
+describe("CORS Configuration", () => {
   describe("parseCorsOrigins", () => {
     it("should return true for wildcard", () => {
       expect(parseCorsOrigins("*")).toBe(true);
@@ -57,22 +44,16 @@ describe("CORS Configuration", () => {
       ]);
     });
   });
+});
 
-  describe("CORS origin validation", () => {
-    it("should validate origin against allowed origins", () => {
-      const allowedOrigins = ["http://localhost:3000", "https://app.example.com"];
-
-      expect(allowedOrigins.includes("http://localhost:3000")).toBe(true);
-      expect(allowedOrigins.includes("https://app.example.com")).toBe(true);
-      expect(allowedOrigins.includes("https://malicious.com")).toBe(false);
-      expect(allowedOrigins.includes("http://localhost:3001")).toBe(false);
-    });
-
-    it("should handle wildcard (allow all) scenario", () => {
-      const allowedOrigins = true;
-
-      // When allowedOrigins is true, all origins should be allowed
-      expect(allowedOrigins).toBe(true);
-    });
+describe("parseTrustProxy", () => {
+  it.each([
+    [undefined, undefined],
+    ["", undefined],
+    ["1", 1],
+    ["10.0.0.0/8", "10.0.0.0/8"],
+    ["loopback, 172.16.0.0/12", "loopback, 172.16.0.0/12"],
+  ])("should parse %s", (value, expected) => {
+    expect(parseTrustProxy(value)).toBe(expected);
   });
 });
