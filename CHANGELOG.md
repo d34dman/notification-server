@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [2.0.0] - Unreleased
+## [2.0.0] - 2026-12-27
 
 A clean major release. Nothing is kept for backward compatibility. The Drupal module
 needs its own 2.0.0 with this server.
