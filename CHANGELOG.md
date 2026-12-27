@@ -74,6 +74,6 @@ needs its own 2.0.0 with this server.
 - End-to-end test suite
 - Demo client application
 
-[Unreleased]: https://github.com/nicxvan/notification-server/compare/v2.0.0...HEAD
-[2.0.0]: https://github.com/nicxvan/notification-server/compare/v1.0.0...v2.0.0
-[1.0.0]: https://github.com/nicxvan/notification-server/releases/tag/v1.0.0
+[Unreleased]: https://github.com/d34dman/notification-server/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/d34dman/notification-server/compare/v1.0.0...v2.0.0
+[1.0.0]: https://github.com/d34dman/notification-server/releases/tag/v1.0.0
