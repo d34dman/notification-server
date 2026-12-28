@@ -12,8 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Works with everything made for 2.0.
 
 ### Added
-- `DELETE /api/channels/{channel}/followers`: closes all clients of a channel, so that the
+- `POST /api/recheck`: closes all clients of a channel or a user, so that the
   backend checks access again. Use it when somebody loses access
+- `POST /api/sessions` accepts `user` and `accessAge`, so that no session is based on an access
+  check from before a recheck
 - Clients can catch up after an interruption: send the last `cursor` with the token, and
   the missed messages of the last 5 minutes follow
 - `MAX_CONNECTIONS_PER_IP` limits open WebSocket connections per IP address

@@ -6,14 +6,13 @@ const MAX_MESSAGES = 1000;
 const MAX_CHARACTERS = 10 * 1024 * 1024;
 /** Loading everything again is cheaper for a client that missed more. */
 const MAX_MISSED = 100;
+const MAX_MISSED_CHARACTERS = 256 * 1024;
 
-export interface LoggedNotification {
-  notification: NotificationMessage;
-  cursor: string;
-}
-
-interface Entry extends LoggedNotification {
+interface Entry {
   position: number;
+  notification: NotificationMessage;
+  /** What clients get. Encoded only once, because many may ask for it. */
+  encoded: string;
 }
 
 /**
@@ -36,22 +35,35 @@ export class MessageLog {
     return this.toCursor(this.position);
   }
 
+  /**
+   * Adds a message and returns it as clients get it.
+   */
   public add(notification: NotificationMessage): string {
     this.position++;
-    const cursor = this.cursor;
-    this.entries.push({ notification, cursor, position: this.position });
+    const { channel } = notification;
+    const encoded = JSON.stringify({
+      type: "notification",
+      channel,
+      data: notification,
+      cursor: this.cursor,
+    });
+    this.entries.push({ position: this.position, notification, encoded });
     this.characters += notification.message.length;
     this.dropOld();
-    return cursor;
+    return encoded;
   }
 
   /**
-   * Returns what was published in the channels after the cursor.
+   * Returns the encoded messages of the channels that came after the cursor.
    *
    * Undefined means that it is not known, or too much to send.
    */
-  public getMissed(cursor: unknown, channels: string[]): LoggedNotification[] | undefined {
-    const [, id, digits] = /^([0-9a-f]+)-(\d{1,15})$/.exec(String(cursor)) ?? [];
+  public getMissed(cursor: unknown, channels: string[]): string[] | undefined {
+    // It comes from the client, so it can be anything.
+    if (typeof cursor !== "string") {
+      return undefined;
+    }
+    const [, id, digits] = /^([0-9a-f]+)-(\d{1,15})$/.exec(cursor) ?? [];
     const position = Number(digits);
     this.dropOld();
     if (id !== this.id || position > this.position || position < this.dropped) {
@@ -61,7 +73,10 @@ export class MessageLog {
     const missed = this.entries.filter(
       entry => entry.position > position && wanted.has(entry.notification.channel)
     );
-    return missed.length > MAX_MISSED ? undefined : missed;
+    const characters = missed.reduce((sum, entry) => sum + entry.notification.message.length, 0);
+    return missed.length > MAX_MISSED || characters > MAX_MISSED_CHARACTERS
+      ? undefined
+      : missed.map(entry => entry.encoded);
   }
 
   private toCursor(position: number): string {

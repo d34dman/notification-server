@@ -8,7 +8,7 @@ describe("MessageLog", () => {
     timestamp,
   });
   const texts = (log: MessageLog, cursor: string) =>
-    log.getMissed(cursor, ["a"])?.map(entry => entry.notification.message);
+    log.getMissed(cursor, ["a"])?.map(entry => JSON.parse(entry).data.message);
 
   afterEach(() => jest.useRealTimers());
 
@@ -38,10 +38,22 @@ describe("MessageLog", () => {
 
     const big = new MessageLog();
     const bigStart = big.cursor;
-    for (let i = 0; i < 10; i++) big.add(notification("x".repeat(1024 * 1024)));
-    expect(texts(big, bigStart)).toHaveLength(10);
+    for (let i = 0; i < 10; i++) {
+      big.add({ ...notification("x".repeat(1024 * 1024)), channel: "b" });
+    }
+    expect(texts(big, bigStart)).toEqual([]);
     big.add(notification("x"));
     expect(texts(big, bigStart)).toBeUndefined();
+  });
+
+  it("should not return too many characters", () => {
+    const log = new MessageLog();
+    const start = log.cursor;
+    for (let i = 0; i < 256; i++) log.add({ ...notification("x".repeat(1024)), channel: "b" });
+    log.add(notification("x".repeat(256 * 1024)));
+    expect(texts(log, start)).toHaveLength(1);
+    log.add(notification("x"));
+    expect(texts(log, start)).toBeUndefined();
   });
 
   it("should not accept cursors of another process", () => {

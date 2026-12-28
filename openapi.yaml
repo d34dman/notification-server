@@ -42,6 +42,16 @@ paths:
                     $ref: "#/components/schemas/ChannelName"
                 group:
                   $ref: "#/components/schemas/Group"
+                user:
+                  $ref: "#/components/schemas/User"
+                accessAge:
+                  type: number
+                  minimum: 0
+                  description: |
+                    Seconds since the backend started to check access. The session is refused
+                    if there was a recheck since then. One second is added for the way here,
+                    so the call must not take longer. Without it, sessions less than 10
+                    seconds after a recheck last only 30 seconds.
       responses:
         "201":
           description: The session
@@ -67,7 +77,9 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "409":
-          description: The group was removed less than a minute ago
+          description: |
+            The group was removed less than a minute ago, or access has to be checked again
+            because of a recheck
           content:
             application/json:
               schema:
@@ -104,21 +116,27 @@ paths:
           $ref: "#/components/responses/Closed"
         "401":
           $ref: "#/components/responses/Unauthorized"
-  /api/channels/{channel}/followers:
-    delete:
-      summary: Remove all clients of a channel
+  /api/recheck:
+    post:
+      summary: Check the access to a channel or of a user again
       description: |
-        Closes all connections that follow the channel and makes their unused tokens
-        invalid. The clients come back and ask your backend for a new session, so it can
-        check access again. For 10 seconds, new sessions with this channel last only 30
-        seconds, in case the backend had checked access just before.
-      parameters:
-        - name: channel
-          in: path
-          required: true
-          description: The name, URL-encoded
-          schema:
-            $ref: "#/components/schemas/ChannelName"
+        Closes all connections of the channel or user and makes their unused tokens invalid.
+        The clients come back and ask your backend for a new session. They are told to spread
+        this over a time that depends on their number, 60 seconds at most.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Exactly one of the two.
+              minProperties: 1
+              maxProperties: 1
+              properties:
+                channel:
+                  $ref: "#/components/schemas/ChannelName"
+                user:
+                  $ref: "#/components/schemas/User"
       responses:
         "200":
           $ref: "#/components/responses/Closed"
@@ -273,6 +291,10 @@ components:
       type: string
       description: An ID chosen by the backend, such as a hash of the login session.
       pattern: "^[a-zA-Z0-9._-]{1,128}$"
+    User:
+      type: string
+      description: The ID of the user in the backend.
+      pattern: "^[a-zA-Z0-9._-]{1,128}$"
     Notification:
       type: object
       required: [id, channel, message, timestamp]
@@ -295,7 +317,7 @@ components:
           type: string
   responses:
     Closed:
-      description: Done, also if the client or group is unknown
+      description: Done, also if nobody was connected
       content:
         application/json:
           schema:

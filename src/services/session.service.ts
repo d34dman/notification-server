@@ -2,19 +2,28 @@ import { randomBytes, randomUUID } from "crypto";
 import jwt from "jsonwebtoken";
 
 const REMOVED_GROUP_TIME = 60 * 1000;
-// A backend may have checked access just before followers were removed, and ask
-// for the session afterwards. Such a session is checked again soon.
+// A backend may have checked access just before a recheck, and ask for the
+// session afterwards. Such a session is refused if the backend tells when it
+// checked, and otherwise short.
+const RECHECK_MEMORY = 60 * 1000;
 const RECHECK_TIME = 10 * 1000;
 const RECHECKED_MAX_AGE = 30;
+// How long the request of a backend may take to arrive.
+const TRANSIT_TIME = 1000;
 
 export interface Session {
   clientId: string;
   channels: string[];
   /** Lets the backend remove several clients with one call. */
   group?: string;
+  /** Whose access to check again when it changes. */
+  user?: string;
   /** Seconds until access has to be checked again, if sooner than usual. */
   maxAge?: number;
 }
+
+/** Whose access has to be checked again. */
+export type RecheckTarget = { channel: string } | { user: string };
 
 /**
  * Hands out short-lived tokens that open one WebSocket connection each.
@@ -27,7 +36,7 @@ export class SessionService {
   private readonly secret = randomBytes(32);
   /** Groups that were removed, and until when they are refused. */
   private readonly removedGroups = new Map<string, number>();
-  /** Channels that lost their followers, and until when new ones are short. */
+  /** Channels and users that were checked again, and until when we know it. */
   private readonly rechecked = new Map<string, number>();
   private readonly pending = new Map<string, Session & { expiresAt: number }>();
 
@@ -36,9 +45,14 @@ export class SessionService {
    */
   constructor(private readonly tokenTtl: number) {}
 
+  /**
+   * @param isShort Whether access has to be checked again soon.
+   */
   public create(
     channels: string[],
-    group?: string
+    group?: string,
+    user?: string,
+    isShort = false
   ): { clientId: string; token: string; expiresIn: number } {
     this.removeExpired();
     const clientId = randomUUID();
@@ -46,9 +60,8 @@ export class SessionService {
       clientId,
       channels: [...new Set(channels)],
       group,
-      maxAge: channels.some(channel => isActive(this.rechecked, channel))
-        ? RECHECKED_MAX_AGE
-        : undefined,
+      user,
+      maxAge: isShort ? RECHECKED_MAX_AGE : undefined,
       expiresAt: Date.now() + this.tokenTtl * 1000,
     });
     const token = jwt.sign({}, this.secret, { subject: clientId, expiresIn: this.tokenTtl });
@@ -73,8 +86,8 @@ export class SessionService {
       return undefined;
     }
     this.pending.delete(session.clientId);
-    const { clientId: id, channels, group, maxAge } = session;
-    return { clientId: id, channels, group, maxAge };
+    const { clientId: id, channels, group, user, maxAge } = session;
+    return { clientId: id, channels, group, user, maxAge };
   }
 
   public remove(clientId: string): void {
@@ -100,12 +113,18 @@ export class SessionService {
   }
 
   /**
-   * Forgets the unused sessions of a channel, so that access is checked again.
+   * Forgets the unused sessions of a channel or user, so that access is checked
+   * again.
    */
-  public removeFollowers(channel: string): void {
-    remember(this.rechecked, channel, RECHECK_TIME);
+  public recheck(target: RecheckTarget): void {
+    const key = "channel" in target ? `channel:${target.channel}` : `user:${target.user}`;
+    remember(this.rechecked, key, RECHECK_MEMORY);
     for (const session of this.pending.values()) {
-      if (session.channels.includes(channel)) {
+      if (
+        "channel" in target
+          ? session.channels.includes(target.channel)
+          : session.user === target.user
+      ) {
         this.pending.delete(session.clientId);
       }
     }
@@ -113,6 +132,19 @@ export class SessionService {
 
   public get size(): number {
     return this.pending.size;
+  }
+
+  /**
+   * Whether access may have changed since the backend checked it.
+   *
+   * @param accessAge Seconds since the check started, if the backend tells it.
+   */
+  public isOutdated(channels: string[], user?: string, accessAge?: number): boolean {
+    const time = accessAge === undefined ? RECHECK_TIME : accessAge * 1000 + TRANSIT_TIME;
+    const start = Date.now() - time;
+    return [`user:${user}`, ...channels.map(channel => `channel:${channel}`)].some(
+      key => (this.rechecked.get(key) ?? 0) - RECHECK_MEMORY >= start
+    );
   }
 
   private removeExpired(): void {

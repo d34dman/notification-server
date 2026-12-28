@@ -82,10 +82,10 @@ Send the API key as `X-API-Key: <key>` or `Authorization: Bearer <key>`. Details
 
 | Call | Purpose |
 |---|---|
-| `POST /api/sessions` | Create a session: `{"channels": ["news.sports"], "group": "abc"}` |
+| `POST /api/sessions` | Create a session: `{"channels": ["news.sports"], "group": "abc", "user": "12", "accessAge": 0.2}`. Only `channels` is required |
 | `DELETE /api/sessions/{clientId}` | Close one client |
 | `DELETE /api/groups/{group}` | Close all clients of a group |
-| `DELETE /api/channels/{channel}/followers` | Close all clients of a channel, so that your backend checks access again |
+| `POST /api/recheck` | Close all clients of a channel or user, so that your backend checks access again: `{"channel": "news.sports"}` or `{"user": "12"}` |
 | `POST /api/notifications` | Publish: `{"channel": "news.sports", "message": "text"}` |
 | `GET /api/notifications/{channel}` | Latest messages, up to 1000 are kept |
 | `GET /api/ws/stats` | Number of connections, memory and uptime |
@@ -96,10 +96,13 @@ Send the API key as `X-API-Key: <key>` or `Authorization: Bearer <key>`. Details
 - Messages are strings of up to 65,536 characters. Encode anything else as JSON.
 - Publishing also works while Redis is down. Only the history is missing then.
 - A removed group cannot get new sessions for one minute.
-- Remove the followers of a channel when somebody loses access to it. All of its clients
-  come back within seconds and get a new session, if your backend still allows it.
-- Requests with a valid API key are not rate limited. All others are limited to 100
-  requests a minute per IP address, of which 30 may be writes.
+- Call `recheck` when a channel or user loses access. All their clients are closed at once,
+  come back and get a new session, if your backend still allows it. With many clients this
+  is spread over up to a minute.
+- Send `accessAge` with each session: the seconds since your backend started to check access,
+  including the time to load the user. A session is then refused with 409 if there was a
+  recheck since. Allow at most one second for this call. Without `accessAge`, sessions shortly
+  after a recheck last only 30 seconds.
 
 ```bash
 curl -X POST http://localhost:3000/api/sessions \
@@ -130,7 +133,7 @@ ws.onmessage = event => {
 |---|---|---|
 | 4001 | No valid token | Get a new token, wait longer after each failure |
 | 4002 | The 15 minutes are over | Get a new token |
-| 4003 | The backend removed the client, its group or the followers of a channel | Ask the backend again, it may refuse now |
+| 4003 | The backend removed the client or its group, or wants to check access again | Ask the backend again, it may refuse now |
 
 Reconnect after any other code as well, with growing and slightly random waits.
 
@@ -140,16 +143,23 @@ Every message from the server has a `cursor`. Send the last one when you connect
 `{ type: "auth", token, cursor }`. If the answer has `resumed: true`, the messages you
 missed follow. If it is `false`, load your data again, because messages may be missing.
 
-The server remembers the last 5 minutes, up to 1000 messages, and sends up to 100 of them.
+The server remembers the last 5 minutes, up to 1000 messages, and sends up to 100 of them
+or 256 KB.
 A client can get messages from these 5 minutes that are older than its access to a channel.
 It remembers nothing after a restart.
+
+### Coming back after a recheck
+
+Before a recheck closes a connection, the client gets `{ type: "recheck", within: 4 }`. Wait
+one second plus a random part of `within` seconds, then ask your backend for a new token.
 
 ## Production
 
 - Put a reverse proxy with TLS in front of both ports, and set `TRUST_PROXY`.
 - Keep the HTTP port private if only your backend uses it. Browsers need the WebSocket
   port only.
-- Set `MAX_CONNECTIONS_PER_IP`, for example to `100`. Every open tab is one connection, and
+- Set `MAX_CONNECTIONS_PER_IP`, for example to `100`. Every open tab is one connection, two
+  while it is replaced, and
   offices often share one address. Behind a proxy this needs `TRUST_PROXY`, or all visitors
   count as one.
 - Set `CORS_ORIGIN` to your sites, and protect Redis with a password.

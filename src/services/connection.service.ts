@@ -2,7 +2,7 @@ import { RawData, WebSocket } from "ws";
 import { NotificationMessage } from "../types";
 import { logger } from "../utils/logger";
 import { MessageLog } from "./message-log.service";
-import { Session, SessionService } from "./session.service";
+import { RecheckTarget, Session, SessionService } from "./session.service";
 
 /** Codes the server closes a connection with. */
 export enum CloseCode {
@@ -10,7 +10,7 @@ export enum CloseCode {
   Unauthorized = 4001,
   /** The connection reached its maximum age. Ask for a new session. */
   Expired = 4002,
-  /** The backend removed the client, its group or the followers of a channel. */
+  /** The backend removed the client or its group, or wants to check access again. */
   Removed = 4003,
 }
 
@@ -21,6 +21,10 @@ interface Connection extends Session {
 
 // How long a refused client may take to close the connection.
 const REFUSED_GRACE_TIME = 1000;
+// How many clients come back per second after a recheck, and the most seconds
+// that they take. The message log has to reach further back.
+const RETURNS_PER_SECOND = 50;
+const MAX_RETURN_TIME = 60;
 
 /**
  * Holds the open WebSocket connections and delivers notifications to them.
@@ -90,7 +94,13 @@ export class ConnectionManager {
         return;
       }
       this.pending.delete(ws);
-      this.accept(ws, session, cursor);
+      try {
+        this.accept(ws, session, cursor);
+      } catch (error) {
+        // Whatever a client sends, the others must not notice.
+        logger.error(`[WS] Could not accept a client: ${error}`);
+        ws.terminate();
+      }
     });
   }
 
@@ -106,7 +116,7 @@ export class ConnectionManager {
    */
   public broadcast(notification: NotificationMessage): void {
     const { channel } = notification;
-    const message = encode(notification, this.log.add(notification));
+    const message = this.log.add(notification);
     const connections = this.channels.get(channel);
     connections?.forEach(({ ws }) => {
       if (ws.readyState === WebSocket.OPEN) {
@@ -133,12 +143,22 @@ export class ConnectionManager {
   }
 
   /**
-   * Closes all connections that follow a channel, so that the backend decides
-   * again who may follow it.
+   * Closes all connections of a channel or user, so that the backend checks
+   * their access again.
+   *
+   * Clients are told how many seconds they may take to come back, because the
+   * backend could not handle all of them at once.
    */
-  public removeFollowers(channel: string): number {
-    this.sessions.removeFollowers(channel);
-    return this.closeAll([...(this.channels.get(channel) ?? [])]);
+  public recheck(target: RecheckTarget): number {
+    this.sessions.recheck(target);
+    const connections =
+      "channel" in target
+        ? [...(this.channels.get(target.channel) ?? [])]
+        : [...this.connections.values()].filter(c => c.user === target.user);
+    const within = Math.min(Math.ceil(connections.length / RETURNS_PER_SECOND), MAX_RETURN_TIME);
+    const message = JSON.stringify({ type: "recheck", within });
+    connections.forEach(({ ws }) => ws.send(message));
+    return this.closeAll(connections);
   }
 
   public getStats(): { totalClients: number; pendingClients: number } {
@@ -170,7 +190,7 @@ export class ConnectionManager {
       clearTimeout(expiry);
       this.forget(connection);
     });
-    const missed = cursor === undefined ? undefined : this.log.getMissed(cursor, session.channels);
+    const missed = this.log.getMissed(cursor, session.channels);
     ws.send(
       JSON.stringify({
         type: "connected",
@@ -182,9 +202,7 @@ export class ConnectionManager {
         cursor: missed ? cursor : this.log.cursor,
       })
     );
-    missed?.forEach(({ notification, cursor: position }) =>
-      ws.send(encode(notification, position))
-    );
+    missed?.forEach(message => ws.send(message));
     logger.debug(`[WS] Client connected: ${session.clientId}`);
   }
 
@@ -235,11 +253,6 @@ export class ConnectionManager {
       connection.ws.send(JSON.stringify({ type: "ping", cursor: this.log.cursor }));
     }
   }
-}
-
-function encode(notification: NotificationMessage, cursor: string): string {
-  const { channel } = notification;
-  return JSON.stringify({ type: "notification", channel, data: notification, cursor });
 }
 
 function readAuth(data: RawData): { token?: unknown; cursor?: unknown } {

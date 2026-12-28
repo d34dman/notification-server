@@ -203,7 +203,7 @@ export class NotificationServer {
     // Creates a session that may follow the given channels. The backend decides
     // who may follow what, before it calls this.
     api.post("/sessions", (req, res) => {
-      const { channels, group } = req.body ?? {};
+      const { channels, group, user, accessAge } = req.body ?? {};
       if (!Array.isArray(channels) || !channels.length || channels.length > MAX_CHANNELS) {
         return res
           .status(400)
@@ -215,16 +215,25 @@ export class NotificationServer {
           return res.status(400).json({ error: check.error });
         }
       }
-      if (group !== undefined && !isValidGroup(group)) {
-        return res.status(400).json({
-          error: "Group must be 1-128 letters, numbers, hyphens, underscores or dots",
-        });
+      for (const [name, value] of Object.entries({ Group: group, User: user })) {
+        if (value !== undefined && !isValidGroup(value)) {
+          return res.status(400).json({
+            error: `${name} must be 1-128 letters, numbers, hyphens, underscores or dots`,
+          });
+        }
+      }
+      if (accessAge !== undefined && !(typeof accessAge === "number" && accessAge >= 0)) {
+        return res.status(400).json({ error: "accessAge must be a number of seconds" });
       }
       if (group !== undefined && this.sessions.isRemovedGroup(group)) {
         return res.status(409).json({ error: "This group was removed" });
       }
+      const isOutdated = this.sessions.isOutdated(channels, user, accessAge);
+      if (isOutdated && accessAge !== undefined) {
+        return res.status(409).json({ error: "Access has changed, check it again" });
+      }
       res.set("Cache-Control", "no-store");
-      res.status(201).json(this.sessions.create(channels, group));
+      res.status(201).json(this.sessions.create(channels, group, user, isOutdated));
     });
 
     // Removes one client or a whole group. Unknown ones are fine: the result is
@@ -236,15 +245,24 @@ export class NotificationServer {
       res.json({ closedConnections: this.connections.removeGroup(req.params.group) });
     });
 
-    // Closes all connections that follow a channel. The clients come back, and the
-    // backend checks access again.
-    api.delete("/channels/:channel/followers", (req, res) => {
-      const { channel } = req.params;
+    // Closes all connections of a channel or user. The clients come back, and the
+    // backend checks access again. The name is not part of the path, because
+    // proxies may change or refuse an encoded slash.
+    api.post("/recheck", (req, res) => {
+      const { channel, user } = req.body ?? {};
+      if ((channel === undefined) === (user === undefined)) {
+        return res.status(400).json({ error: "Either a channel or a user is required" });
+      }
+      if (user !== undefined) {
+        return isValidGroup(user)
+          ? res.json({ closedConnections: this.connections.recheck({ user }) })
+          : res.status(400).json({ error: "The user is not valid" });
+      }
       const check = isValidChannelName(channel);
       if (!check.valid) {
         return res.status(400).json({ error: check.error });
       }
-      res.json({ closedConnections: this.connections.removeFollowers(channel) });
+      res.json({ closedConnections: this.connections.recheck({ channel }) });
     });
 
     // Publishes a message. It is fine if nobody follows the channel.

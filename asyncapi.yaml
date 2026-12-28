@@ -16,8 +16,8 @@ info:
     | Code | Meaning |
     |------|---------|
     | 4001 | The first message held no valid token, or came too late |
-    | 4002 | The connection reached its maximum age of 15 minutes |
-    | 4003 | The backend removed the client, its group or the followers of a channel |
+    | 4002 | The connection reached its maximum age, see `expiresIn` |
+    | 4003 | The backend removed the client or its group, or wants to check access again |
 
     Client messages may have up to 8KB.
 servers:
@@ -39,13 +39,16 @@ channels:
           - $ref: "#/components/messages/Connected"
           - $ref: "#/components/messages/Notification"
           - $ref: "#/components/messages/Ping"
+          - $ref: "#/components/messages/Recheck"
 components:
   schemas:
     Cursor:
       type: string
       description: |
         A position in the server's memory. Send the last one with the next token to get the
-        messages of the last 5 minutes that were missed, up to 100.
+        messages of the last 5 minutes that were missed, up to 100
+        or 256 KB. It consists of an ID of the server process, a hyphen and a number that counts
+        the messages of all channels.
   messages:
     Auth:
       payload:
@@ -91,6 +94,20 @@ components:
             const: ping
           cursor:
             $ref: "#/components/schemas/Cursor"
+    Recheck:
+      description: |
+        Sent before the server closes the connection with 4003, because the backend wants to
+        check access again. Wait one second plus a random part of `within`, so that not all
+        clients come back at the same time.
+      payload:
+        type: object
+        required: [type, within]
+        properties:
+          type:
+            const: recheck
+          within:
+            type: integer
+            description: Seconds, 60 at most.
     Notification:
       payload:
         type: object
