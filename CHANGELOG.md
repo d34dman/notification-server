@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - Unreleased
+
+Works with everything made for 2.0.
+
+### Added
+- `DELETE /api/channels/{channel}/followers`: closes all clients of a channel, so that the
+  backend checks access again. Use it when somebody loses access
+- Clients can catch up after an interruption: send the last `cursor` with the token, and
+  the missed messages of the last 5 minutes follow
+- `MAX_CONNECTIONS_PER_IP` limits open WebSocket connections per IP address
+
+### Fixed
+- The Docker image did not know its version and commit
+
 ### Changed
 - The Docker image tag `latest` stays on 1.x. The newest build of 2.x has the tag `next`
 
@@ -77,6 +91,7 @@ needs its own 2.0.0 with this server.
 - End-to-end test suite
 - Demo client application
 
-[Unreleased]: https://github.com/d34dman/notification-server/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/d34dman/notification-server/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/d34dman/notification-server/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/d34dman/notification-server/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/d34dman/notification-server/releases/tag/v1.0.0

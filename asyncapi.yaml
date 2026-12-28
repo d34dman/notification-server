@@ -1,7 +1,7 @@
 asyncapi: 2.6.0
 info:
   title: Notification Server WebSocket API
-  version: 2.0.0
+  version: 2.1.0
   description: |
     Delivers messages to browsers.
 
@@ -17,7 +17,7 @@ info:
     |------|---------|
     | 4001 | The first message held no valid token, or came too late |
     | 4002 | The connection reached its maximum age of 15 minutes |
-    | 4003 | The backend removed the client or its group |
+    | 4003 | The backend removed the client, its group or the followers of a channel |
 
     Client messages may have up to 8KB.
 servers:
@@ -40,6 +40,12 @@ channels:
           - $ref: "#/components/messages/Notification"
           - $ref: "#/components/messages/Ping"
 components:
+  schemas:
+    Cursor:
+      type: string
+      description: |
+        A position in the server's memory. Send the last one with the next token to get the
+        messages of the last 5 minutes that were missed, up to 100.
   messages:
     Auth:
       payload:
@@ -51,10 +57,12 @@ components:
           token:
             type: string
             description: Token from `POST /api/sessions`. Works once, for 60 seconds.
+          cursor:
+            $ref: "#/components/schemas/Cursor"
     Connected:
       payload:
         type: object
-        required: [type, channels, expiresIn]
+        required: [type, channels, expiresIn, resumed, cursor]
         properties:
           type:
             const: connected
@@ -66,23 +74,34 @@ components:
             type: integer
             description: Seconds until the server closes this connection.
             examples: [900]
+          resumed:
+            type: boolean
+            description: |
+              True if the client sent a cursor and the messages it missed follow. False if
+              messages may be missing, so that the client should load its data again.
+          cursor:
+            $ref: "#/components/schemas/Cursor"
     Ping:
       description: Sent every 30 seconds, so that clients can notice a dead connection.
       payload:
         type: object
-        required: [type]
+        required: [type, cursor]
         properties:
           type:
             const: ping
+          cursor:
+            $ref: "#/components/schemas/Cursor"
     Notification:
       payload:
         type: object
-        required: [type, channel, data]
+        required: [type, channel, data, cursor]
         properties:
           type:
             const: notification
           channel:
             type: string
+          cursor:
+            $ref: "#/components/schemas/Cursor"
           data:
             type: object
             required: [id, channel, message, timestamp]

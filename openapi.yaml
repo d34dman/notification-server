@@ -1,7 +1,7 @@
 openapi: 3.0.0
 info:
   title: Notification Server HTTP API
-  version: 2.0.0
+  version: 2.1.0
   description: |
     Used by backends to create sessions for their visitors and to publish messages.
 
@@ -102,6 +102,28 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Closed"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/channels/{channel}/followers:
+    delete:
+      summary: Remove all clients of a channel
+      description: |
+        Closes all connections that follow the channel and makes their unused tokens
+        invalid. The clients come back and ask your backend for a new session, so it can
+        check access again. For 10 seconds, new sessions with this channel last only 30
+        seconds, in case the backend had checked access just before.
+      parameters:
+        - name: channel
+          in: path
+          required: true
+          description: The name, URL-encoded
+          schema:
+            $ref: "#/components/schemas/ChannelName"
+      responses:
+        "200":
+          $ref: "#/components/responses/Closed"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
   /api/notifications:

@@ -13,6 +13,7 @@ RUN npm ci
 COPY . .
 
 # Build TypeScript
+ARG COMMIT_HASH
 RUN npm run build
 
 # Keep only what the server needs at runtime

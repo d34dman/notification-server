@@ -1,6 +1,6 @@
 services:
   notification-server:
-    image: ghcr.io/d34dman/notification-server:2.0
+    image: ghcr.io/d34dman/notification-server:2.1
     ports:
       - "3000:3000"  # HTTP API
       - "8080:8080"  # WebSocket

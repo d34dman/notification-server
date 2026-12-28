@@ -55,7 +55,7 @@ The image is `ghcr.io/d34dman/notification-server`. Use a version in production:
 
 | Tag | Version |
 |---|---|
-| `2.0`, `2.0.0` | This version |
+| `2.1`, `2.1.0` | This version |
 | `next` | The newest build of 2.x from `main` |
 | `latest` | Stays on 1.x, because 2.x does not work with clients made for 1.x |
 
@@ -70,6 +70,7 @@ The image is `ghcr.io/d34dman/notification-server`. Use a version in production:
 | `UNSAFE_NO_API_KEY` | `false` | `true` starts the server without an API key |
 | `CORS_ORIGIN` | `*` | Allowed origins, comma-separated |
 | `TRUST_PROXY` | unset | Number of reverse proxies, or their addresses or subnets |
+| `MAX_CONNECTIONS_PER_IP` | unset | Open WebSocket connections per IP address, no limit when unset |
 | `LOG_LEVEL` | `info` | `error`, `warn`, `info` or `debug` |
 | `REDIS_KEY_PREFIX` | `notification-server` | Prefix of all Redis keys |
 | `HISTORY_TTL` | `604800` | Seconds until the history of a quiet channel is dropped |
@@ -84,6 +85,7 @@ Send the API key as `X-API-Key: <key>` or `Authorization: Bearer <key>`. Details
 | `POST /api/sessions` | Create a session: `{"channels": ["news.sports"], "group": "abc"}` |
 | `DELETE /api/sessions/{clientId}` | Close one client |
 | `DELETE /api/groups/{group}` | Close all clients of a group |
+| `DELETE /api/channels/{channel}/followers` | Close all clients of a channel, so that your backend checks access again |
 | `POST /api/notifications` | Publish: `{"channel": "news.sports", "message": "text"}` |
 | `GET /api/notifications/{channel}` | Latest messages, up to 1000 are kept |
 | `GET /api/ws/stats` | Number of connections, memory and uptime |
@@ -94,6 +96,8 @@ Send the API key as `X-API-Key: <key>` or `Authorization: Bearer <key>`. Details
 - Messages are strings of up to 65,536 characters. Encode anything else as JSON.
 - Publishing also works while Redis is down. Only the history is missing then.
 - A removed group cannot get new sessions for one minute.
+- Remove the followers of a channel when somebody loses access to it. All of its clients
+  come back within seconds and get a new session, if your backend still allows it.
 - Requests with a valid API key are not rate limited. All others are limited to 100
   requests a minute per IP address, of which 30 may be writes.
 
@@ -126,15 +130,28 @@ ws.onmessage = event => {
 |---|---|---|
 | 4001 | No valid token | Get a new token, wait longer after each failure |
 | 4002 | The 15 minutes are over | Get a new token |
-| 4003 | The backend removed the client | Ask the backend again, it may refuse now |
+| 4003 | The backend removed the client, its group or the followers of a channel | Ask the backend again, it may refuse now |
 
 Reconnect after any other code as well, with growing and slightly random waits.
+
+### Catching up after an interruption
+
+Every message from the server has a `cursor`. Send the last one when you connect again:
+`{ type: "auth", token, cursor }`. If the answer has `resumed: true`, the messages you
+missed follow. If it is `false`, load your data again, because messages may be missing.
+
+The server remembers the last 5 minutes, up to 1000 messages, and sends up to 100 of them.
+A client can get messages from these 5 minutes that are older than its access to a channel.
+It remembers nothing after a restart.
 
 ## Production
 
 - Put a reverse proxy with TLS in front of both ports, and set `TRUST_PROXY`.
 - Keep the HTTP port private if only your backend uses it. Browsers need the WebSocket
   port only.
+- Set `MAX_CONNECTIONS_PER_IP`, for example to `100`. Every open tab is one connection, and
+  offices often share one address. Behind a proxy this needs `TRUST_PROXY`, or all visitors
+  count as one.
 - Set `CORS_ORIGIN` to your sites, and protect Redis with a password.
 - Run one instance. Connections and sessions are kept in its memory, so a second instance
   behind the same address would not deliver every message.

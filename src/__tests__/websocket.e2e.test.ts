@@ -7,6 +7,8 @@ interface Message {
   channel?: string;
   channels?: string[];
   expiresIn?: number;
+  resumed?: boolean;
+  cursor?: string;
   data?: { message: string };
 }
 
@@ -75,7 +77,13 @@ describe("WebSocket", () => {
     const client = await open();
     client.send(JSON.stringify({ type: "auth", token: session.token }));
     await sleep(50);
-    expect(client.messages[0]).toEqual({ type: "connected", channels, expiresIn: 900 });
+    expect(client.messages[0]).toEqual({
+      type: "connected",
+      channels,
+      expiresIn: 900,
+      resumed: false,
+      cursor: expect.any(String),
+    });
     return { client, ...session };
   };
   const publish = async (message: string, to = channel) => {
@@ -299,7 +307,7 @@ describe("Connection lifetime", () => {
     const dead = await open(false);
     expect(await dead.closed).toBe(1006);
     expect(alive.isOpen).toBe(true);
-    expect(alive.messages).toContainEqual({ type: "ping" });
+    expect(alive.messages).toContainEqual({ type: "ping", cursor: expect.any(String) });
     alive.close();
     await server.stop();
   });

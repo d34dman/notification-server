@@ -1,0 +1,184 @@
+import WebSocket from "ws";
+import { auth, startServer, TestServer, uniqueChannel } from "./helpers";
+
+interface Message {
+  type: string;
+  expiresIn?: number;
+  resumed?: boolean;
+  cursor?: string;
+  data?: { message: string };
+}
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+describe("Catching up and removing followers", () => {
+  let server: TestServer;
+  let channel: string;
+  const sockets: WebSocket[] = [];
+
+  beforeEach(async () => {
+    server = await startServer();
+    channel = uniqueChannel();
+  });
+  afterEach(() => {
+    sockets.splice(0).forEach(ws => ws.terminate());
+    return server.stop();
+  });
+
+  const createSession = async (channels: string[]) =>
+    (await server.api.post("/api/sessions").set(auth).send({ channels }).expect(201)).body;
+  const open = async (token: string, cursor?: unknown) => {
+    const ws = new WebSocket(server.wsUrl);
+    sockets.push(ws);
+    const messages: Message[] = [];
+    ws.on("message", data => messages.push(JSON.parse(data.toString())));
+    const closed = new Promise<number>(resolve => ws.on("close", resolve));
+    await new Promise(resolve => ws.on("open", resolve));
+    ws.send(JSON.stringify({ type: "auth", token, cursor }));
+    await sleep(50);
+    return { ws, messages, closed, texts: () => messages.slice(1).map(m => m.data?.message) };
+  };
+  const connect = async (channels: string[], cursor?: unknown) =>
+    open((await createSession(channels)).token, cursor);
+  const publish = async (message: string, to = channel) => {
+    await server.api
+      .post("/api/notifications")
+      .set(auth)
+      .send({ channel: to, message })
+      .expect(200);
+  };
+  const removeFollowers = async (name = channel) =>
+    (
+      await server.api
+        .delete(`/api/channels/${encodeURIComponent(name)}/followers`)
+        .set(auth)
+        .expect(200)
+    ).body.closedConnections;
+
+  describe("Catching up", () => {
+    it("should send what was missed, once and in order", async () => {
+      const first = await connect([channel]);
+      await publish("seen");
+      await sleep(20);
+      first.ws.terminate();
+      await publish("missed 1");
+      await publish("not mine", uniqueChannel());
+      await publish("missed 2");
+
+      const second = await connect([channel], first.messages[1].cursor);
+      expect(second.messages[0]).toMatchObject({ resumed: true });
+      expect(second.texts()).toEqual(["missed 1", "missed 2"]);
+      await publish("live");
+      await sleep(20);
+      expect(second.texts()).toEqual(["missed 1", "missed 2", "live"]);
+
+      // If the connection breaks before the missed messages arrive, the cursor of
+      // the first answer still leads to them.
+      const third = await connect([channel], second.messages[0].cursor);
+      expect(third.texts()).toEqual(["missed 1", "missed 2", "live"]);
+      const last = await connect([channel], third.messages[3].cursor);
+      expect(last.messages).toEqual([expect.objectContaining({ resumed: true })]);
+    });
+
+    it("should only send channels of the new session", async () => {
+      const other = uniqueChannel();
+      const first = await connect([channel, other]);
+      first.ws.terminate();
+      await publish("no longer allowed");
+      await publish("allowed", other);
+      const second = await connect([other], first.messages[0].cursor);
+      expect(second.texts()).toEqual(["allowed"]);
+    });
+
+    it("should say so when it does not know what was missed", async () => {
+      const first = await connect([channel]);
+      const id = first.messages[0].cursor?.split("-")[0];
+      for (const cursor of ["abc-0", `${id}-99`, `${id}--1`, "", null, 7, {}, [`${id}-0`, 1]]) {
+        const { messages } = await connect([channel], cursor);
+        expect(messages).toEqual([expect.objectContaining({ resumed: false })]);
+        expect(messages[0].cursor).toBe(first.messages[0].cursor);
+      }
+    });
+
+    it("should not send more than 100 messages", async () => {
+      const first = await connect([channel]);
+      for (let i = 0; i < 100; i++) await publish(`${i}`);
+      const { cursor } = first.messages[0];
+      expect((await connect([channel], cursor)).texts()).toHaveLength(100);
+      await publish("one more");
+      const { messages } = await connect([channel], cursor);
+      expect(messages).toEqual([expect.objectContaining({ resumed: false })]);
+    });
+  });
+
+  describe("DELETE /api/channels/{channel}/followers", () => {
+    it("should close the connections of the channel only", async () => {
+      const other = uniqueChannel();
+      const follower = await connect([other, channel]);
+      const bystander = await connect([other]);
+      const unused = await createSession([channel]);
+      expect(await removeFollowers()).toBe(1);
+      expect(await follower.closed).toBe(4003);
+      expect(bystander.ws.readyState).toBe(WebSocket.OPEN);
+      expect(await (await open(unused.token)).closed).toBe(4001);
+      expect(await removeFollowers()).toBe(0);
+    });
+
+    it("should check sessions soon that may be based on an older decision", async () => {
+      expect((await connect([channel])).messages[0].expiresIn).toBe(900);
+      await removeFollowers();
+      expect((await connect([channel])).messages[0].expiresIn).toBe(30);
+      expect((await connect([uniqueChannel()])).messages[0].expiresIn).toBe(900);
+    });
+
+    it("should support names with a slash and refuse invalid ones", async () => {
+      const follower = await connect([`${channel}/a`]);
+      expect(await removeFollowers(`${channel}/a`)).toBe(1);
+      expect(await follower.closed).toBe(4003);
+      await server.api.delete("/api/channels/a%3Ab/followers").set(auth).expect(400);
+      await server.api.delete(`/api/channels/${channel}/followers`).expect(401);
+    });
+  });
+});
+
+describe("Connections per IP address", () => {
+  const status = (server: TestServer, forwardedFor?: string) =>
+    new Promise<{ status?: number; ws: WebSocket }>(resolve => {
+      const headers = forwardedFor ? { "X-Forwarded-For": forwardedFor } : undefined;
+      const ws = new WebSocket(server.wsUrl, { headers });
+      ws.on("open", () => resolve({ status: 101, ws }));
+      ws.on("unexpected-response", (_req, res) => resolve({ status: res.statusCode, ws }));
+    });
+
+  it("should count connections without a token, too, and free their places", async () => {
+    const server = await startServer({ maxConnectionsPerIp: 2 });
+    const first = await status(server);
+    expect(first.status).toBe(101);
+    expect((await status(server)).status).toBe(101);
+    // Without TRUST_PROXY the header must not help.
+    expect((await status(server, "203.0.113.1")).status).toBe(429);
+    first.ws.terminate();
+    await sleep(50);
+    expect((await status(server)).status).toBe(101);
+    await server.stop();
+  });
+
+  it("should tell clients behind a trusted proxy apart", async () => {
+    const server = await startServer({ maxConnectionsPerIp: 1, trustProxy: 1 });
+    expect((await status(server, "203.0.113.1")).status).toBe(101);
+    expect((await status(server, "203.0.113.1")).status).toBe(429);
+    // Only the address that the proxy added counts, not what the client claims.
+    expect((await status(server, "198.51.100.7, 203.0.113.1")).status).toBe(429);
+    expect((await status(server, "203.0.113.2")).status).toBe(101);
+    // One IPv6 user has a whole network.
+    expect((await status(server, "2001:db8:1:1::1")).status).toBe(101);
+    expect((await status(server, "2001:db8:1:1::2")).status).toBe(429);
+    await server.stop();
+  });
+
+  it("should not limit anything by default", async () => {
+    const server = await startServer();
+    for (let i = 0; i < 20; i++) expect((await status(server)).status).toBe(101);
+    await server.stop();
+  });
+});

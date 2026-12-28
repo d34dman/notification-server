@@ -26,6 +26,7 @@ export async function startServer(overrides: Partial<ServerConfig> = {}): Promis
     redisUrl: process.env.REDIS_URL || "redis://localhost:6379",
     apiKey: API_KEY,
     allowedOrigins: true,
+    maxConnectionsPerIp: 0,
     historyTtl: 60,
     tokenTtl: 60,
     authTimeout: 5,

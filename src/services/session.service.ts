@@ -2,12 +2,18 @@ import { randomBytes, randomUUID } from "crypto";
 import jwt from "jsonwebtoken";
 
 const REMOVED_GROUP_TIME = 60 * 1000;
+// A backend may have checked access just before followers were removed, and ask
+// for the session afterwards. Such a session is checked again soon.
+const RECHECK_TIME = 10 * 1000;
+const RECHECKED_MAX_AGE = 30;
 
 export interface Session {
   clientId: string;
   channels: string[];
   /** Lets the backend remove several clients with one call. */
   group?: string;
+  /** Seconds until access has to be checked again, if sooner than usual. */
+  maxAge?: number;
 }
 
 /**
@@ -21,6 +27,8 @@ export class SessionService {
   private readonly secret = randomBytes(32);
   /** Groups that were removed, and until when they are refused. */
   private readonly removedGroups = new Map<string, number>();
+  /** Channels that lost their followers, and until when new ones are short. */
+  private readonly rechecked = new Map<string, number>();
   private readonly pending = new Map<string, Session & { expiresAt: number }>();
 
   /**
@@ -38,6 +46,9 @@ export class SessionService {
       clientId,
       channels: [...new Set(channels)],
       group,
+      maxAge: channels.some(channel => isActive(this.rechecked, channel))
+        ? RECHECKED_MAX_AGE
+        : undefined,
       expiresAt: Date.now() + this.tokenTtl * 1000,
     });
     const token = jwt.sign({}, this.secret, { subject: clientId, expiresIn: this.tokenTtl });
@@ -62,7 +73,8 @@ export class SessionService {
       return undefined;
     }
     this.pending.delete(session.clientId);
-    return { clientId: session.clientId, channels: session.channels, group: session.group };
+    const { clientId: id, channels, group, maxAge } = session;
+    return { clientId: id, channels, group, maxAge };
   }
 
   public remove(clientId: string): void {
@@ -75,11 +87,7 @@ export class SessionService {
    * The backend may be about to create one for a visitor who just logged out.
    */
   public removeGroup(group: string): void {
-    const now = Date.now();
-    this.removedGroups.forEach((until, name) => {
-      if (until <= now) this.removedGroups.delete(name);
-    });
-    this.removedGroups.set(group, now + REMOVED_GROUP_TIME);
+    remember(this.removedGroups, group, REMOVED_GROUP_TIME);
     for (const session of this.pending.values()) {
       if (session.group === group) {
         this.pending.delete(session.clientId);
@@ -88,7 +96,19 @@ export class SessionService {
   }
 
   public isRemovedGroup(group: string): boolean {
-    return (this.removedGroups.get(group) || 0) > Date.now();
+    return isActive(this.removedGroups, group);
+  }
+
+  /**
+   * Forgets the unused sessions of a channel, so that access is checked again.
+   */
+  public removeFollowers(channel: string): void {
+    remember(this.rechecked, channel, RECHECK_TIME);
+    for (const session of this.pending.values()) {
+      if (session.channels.includes(channel)) {
+        this.pending.delete(session.clientId);
+      }
+    }
   }
 
   public get size(): number {
@@ -104,4 +124,17 @@ export class SessionService {
       this.pending.delete(session.clientId);
     }
   }
+}
+
+function isActive(entries: Map<string, number>, name: string): boolean {
+  return (entries.get(name) || 0) > Date.now();
+}
+
+/** Adds an entry for some time, and forgets those that are over. */
+function remember(entries: Map<string, number>, name: string, time: number): void {
+  const now = Date.now();
+  entries.forEach((until, other) => {
+    if (until <= now) entries.delete(other);
+  });
+  entries.set(name, now + time);
 }

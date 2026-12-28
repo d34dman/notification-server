@@ -18,8 +18,10 @@ function generateVersionInfo() {
     let shortCommitHash = "unknown";
     
     try {
-      commitHash = execSync("git rev-parse HEAD", { encoding: "utf8" }).trim();
-      shortCommitHash = execSync("git rev-parse --short HEAD", { encoding: "utf8" }).trim();
+      // The Docker build has no Git data and gets the hash as a variable.
+      commitHash =
+        process.env.COMMIT_HASH || execSync("git rev-parse HEAD", { encoding: "utf8" }).trim();
+      shortCommitHash = commitHash.slice(0, 7);
     } catch (error) {
       console.warn("Warning: Could not get git commit hash:", error.message);
     }
@@ -36,8 +38,8 @@ function generateVersionInfo() {
       buildTime: buildTime,
     };
 
-    // Write to src directory so it can be imported
-    const outputPath = path.join(__dirname, "..", "src", "version.json");
+    // The server reads it from the directory of the compiled files.
+    const outputPath = path.join(__dirname, "..", "dist", "version.json");
     fs.writeFileSync(outputPath, JSON.stringify(versionInfo, null, 2));
 
     console.log(`✅ Version info generated: ${packageJson.name} v${packageJson.version} (${shortCommitHash})`);

@@ -1,10 +1,11 @@
 import express from "express";
-import { createServer, Server } from "http";
+import { createServer, IncomingMessage, Server } from "http";
 import { AddressInfo } from "net";
 import { WebSocketServer } from "ws";
 import cors from "cors";
 import helmet from "helmet";
-import { rateLimit } from "express-rate-limit";
+import { ipKeyGenerator, rateLimit } from "express-rate-limit";
+import proxyAddr from "proxy-addr";
 import Redis from "ioredis";
 import { ServerConfig } from "./config";
 import { createApiKeyAuth, hasValidApiKey } from "./middleware/auth.middleware";
@@ -29,6 +30,7 @@ export class NotificationServer {
   private readonly notifications: NotificationService;
   private readonly sessions: SessionService;
   private readonly connections: ConnectionManager;
+  private readonly app: express.Express;
   private readonly http: Server;
   private wss?: WebSocketServer;
 
@@ -48,14 +50,15 @@ export class NotificationServer {
       config.connectionMaxAge,
       config.heartbeatInterval
     );
-    this.http = createServer(this.createApp());
+    this.app = this.createApp();
+    this.http = createServer(this.app);
   }
 
   /**
    * Starts listening and returns the ports in use.
    */
   public async start(): Promise<{ port: number; wsPort: number }> {
-    const { allowedOrigins } = this.config;
+    const { allowedOrigins, maxConnectionsPerIp } = this.config;
     if (allowedOrigins === true) {
       logger.warn(
         "[CORS] CORS is set to allow ALL origins. Set CORS_ORIGIN to restrict in production."
@@ -68,16 +71,25 @@ export class NotificationServer {
       perMessageDeflate: false, // Disable compression to reduce CPU overhead
       maxPayload: 8 * 1024,
       verifyClient: (info, callback) => {
-        if (allowedOrigins === true || allowedOrigins.includes(info.origin)) {
-          callback(true);
+        if (allowedOrigins !== true && !allowedOrigins.includes(info.origin)) {
+          logger.warn(`Rejected WebSocket connection from unauthorized origin: ${info.origin}`);
+          callback(false, 403, "Origin not allowed");
           return;
         }
-        logger.warn(`Rejected WebSocket connection from unauthorized origin: ${info.origin}`);
-        callback(false, 403, "Origin not allowed");
+        const address = this.getAddress(info.req);
+        if (
+          maxConnectionsPerIp &&
+          this.connections.countConnections(address) >= maxConnectionsPerIp
+        ) {
+          logger.warn(`Rejected WebSocket connection, too many from ${address}`);
+          callback(false, 429, "Too many connections");
+          return;
+        }
+        callback(true);
       },
     });
     this.wss = wss;
-    wss.on("connection", ws => this.connections.handleConnection(ws));
+    wss.on("connection", (ws, req) => this.connections.handleConnection(ws, this.getAddress(req)));
     await Promise.all([
       new Promise<void>((resolve, reject) => {
         wss.once("listening", resolve);
@@ -104,6 +116,14 @@ export class NotificationServer {
       this.http.closeIdleConnections();
     });
     this.redis.disconnect();
+  }
+
+  /**
+   * Returns the client's address, or its network for IPv6. Follows TRUST_PROXY.
+   */
+  private getAddress(req: IncomingMessage): string {
+    // The address is missing when the client is gone already.
+    return ipKeyGenerator(proxyAddr(req, this.app.get("trust proxy fn")) || "unknown");
   }
 
   private createApp(): express.Express {
@@ -214,6 +234,17 @@ export class NotificationServer {
     });
     api.delete("/groups/:group", (req, res) => {
       res.json({ closedConnections: this.connections.removeGroup(req.params.group) });
+    });
+
+    // Closes all connections that follow a channel. The clients come back, and the
+    // backend checks access again.
+    api.delete("/channels/:channel/followers", (req, res) => {
+      const { channel } = req.params;
+      const check = isValidChannelName(channel);
+      if (!check.valid) {
+        return res.status(400).json({ error: check.error });
+      }
+      res.json({ closedConnections: this.connections.removeFollowers(channel) });
     });
 
     // Publishes a message. It is fine if nobody follows the channel.

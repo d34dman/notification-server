@@ -7,6 +7,8 @@ export interface ServerConfig {
   /** True allows every origin. */
   allowedOrigins: string[] | true;
   trustProxy?: string | number;
+  /** Open WebSocket connections per IP address. 0 means no limit. */
+  maxConnectionsPerIp: number;
   /** Seconds until the message history of a quiet channel is dropped. */
   historyTtl: number;
   /** Seconds a session token stays valid. */
@@ -53,6 +55,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
     apiKey: env.API_KEY || undefined,
     allowedOrigins: parseCorsOrigins(env.CORS_ORIGIN),
     trustProxy: parseTrustProxy(env.TRUST_PROXY),
+    maxConnectionsPerIp: positiveInt(env.MAX_CONNECTIONS_PER_IP, 0),
     historyTtl: positiveInt(env.HISTORY_TTL, 7 * 24 * 60 * 60),
     tokenTtl: 60,
     authTimeout: 5,

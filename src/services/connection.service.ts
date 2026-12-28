@@ -1,6 +1,7 @@
 import { RawData, WebSocket } from "ws";
 import { NotificationMessage } from "../types";
 import { logger } from "../utils/logger";
+import { MessageLog } from "./message-log.service";
 import { Session, SessionService } from "./session.service";
 
 /** Codes the server closes a connection with. */
@@ -9,7 +10,7 @@ export enum CloseCode {
   Unauthorized = 4001,
   /** The connection reached its maximum age. Ask for a new session. */
   Expired = 4002,
-  /** The backend removed the client or its group. */
+  /** The backend removed the client, its group or the followers of a channel. */
   Removed = 4003,
 }
 
@@ -28,6 +29,8 @@ export class ConnectionManager {
   private readonly connections = new Map<string, Connection>();
   private readonly channels = new Map<string, Set<Connection>>();
   private readonly pending = new Set<WebSocket>();
+  private readonly addresses = new Map<string, number>();
+  private readonly log = new MessageLog();
   private readonly heartbeat: NodeJS.Timeout;
 
   /**
@@ -46,8 +49,20 @@ export class ConnectionManager {
     this.heartbeat = setInterval(() => this.checkHeartbeats(), heartbeatInterval * 1000);
   }
 
-  public handleConnection(ws: WebSocket): void {
+  /**
+   * @param address Whom the connection counts for, see countConnections().
+   */
+  public handleConnection(ws: WebSocket, address: string): void {
     this.pending.add(ws);
+    this.addresses.set(address, this.countConnections(address) + 1);
+    ws.on("close", () => {
+      const count = this.countConnections(address) - 1;
+      if (count > 0) {
+        this.addresses.set(address, count);
+      } else {
+        this.addresses.delete(address);
+      }
+    });
     let timer: NodeJS.Timeout;
     const refuse = (reason: string) => {
       ws.close(CloseCode.Unauthorized, reason);
@@ -67,15 +82,23 @@ export class ConnectionManager {
         return;
       }
       clearTimeout(timer);
-      const session = this.sessions.consume(readToken(data));
+      const { token, cursor } = readAuth(data);
+      const session = this.sessions.consume(token);
       if (!session) {
         logger.debug("[WS] Refused a connection without a valid token");
         refuse("Invalid token");
         return;
       }
       this.pending.delete(ws);
-      this.accept(ws, session);
+      this.accept(ws, session, cursor);
     });
+  }
+
+  /**
+   * Returns the number of open connections of an address, with or without a token.
+   */
+  public countConnections(address: string): number {
+    return this.addresses.get(address) || 0;
   }
 
   /**
@@ -83,7 +106,7 @@ export class ConnectionManager {
    */
   public broadcast(notification: NotificationMessage): void {
     const { channel } = notification;
-    const message = JSON.stringify({ type: "notification", channel, data: notification });
+    const message = encode(notification, this.log.add(notification));
     const connections = this.channels.get(channel);
     connections?.forEach(({ ws }) => {
       if (ws.readyState === WebSocket.OPEN) {
@@ -109,6 +132,15 @@ export class ConnectionManager {
     return this.closeAll([...this.connections.values()].filter(c => c.group === group));
   }
 
+  /**
+   * Closes all connections that follow a channel, so that the backend decides
+   * again who may follow it.
+   */
+  public removeFollowers(channel: string): number {
+    this.sessions.removeFollowers(channel);
+    return this.closeAll([...(this.channels.get(channel) ?? [])]);
+  }
+
   public getStats(): { totalClients: number; pendingClients: number } {
     return { totalClients: this.connections.size, pendingClients: this.pending.size };
   }
@@ -117,7 +149,8 @@ export class ConnectionManager {
     clearInterval(this.heartbeat);
   }
 
-  private accept(ws: WebSocket, session: Session): void {
+  private accept(ws: WebSocket, session: Session, cursor: unknown): void {
+    const maxAge = Math.min(session.maxAge ?? this.maxAge, this.maxAge);
     const connection: Connection = { ...session, ws, isAlive: true };
     this.connections.set(session.clientId, connection);
     for (const channel of session.channels) {
@@ -130,15 +163,27 @@ export class ConnectionManager {
     }
     const expiry = setTimeout(
       () => this.close(connection, CloseCode.Expired, "Session expired"),
-      this.maxAge * 1000
+      maxAge * 1000
     );
     ws.on("pong", () => (connection.isAlive = true));
     ws.on("close", () => {
       clearTimeout(expiry);
       this.forget(connection);
     });
+    const missed = cursor === undefined ? undefined : this.log.getMissed(cursor, session.channels);
     ws.send(
-      JSON.stringify({ type: "connected", channels: session.channels, expiresIn: this.maxAge })
+      JSON.stringify({
+        type: "connected",
+        channels: session.channels,
+        expiresIn: maxAge,
+        resumed: !!missed,
+        // The missed messages move it forward. If the connection breaks before
+        // they arrive, the client asks for them again.
+        cursor: missed ? cursor : this.log.cursor,
+      })
+    );
+    missed?.forEach(({ notification, cursor: position }) =>
+      ws.send(encode(notification, position))
     );
     logger.debug(`[WS] Client connected: ${session.clientId}`);
   }
@@ -187,16 +232,21 @@ export class ConnectionManager {
       connection.ws.ping();
       // Browsers hide the ping above from scripts. This one lets a page notice
       // that its connection is dead.
-      connection.ws.send(JSON.stringify({ type: "ping" }));
+      connection.ws.send(JSON.stringify({ type: "ping", cursor: this.log.cursor }));
     }
   }
 }
 
-function readToken(data: RawData): unknown {
+function encode(notification: NotificationMessage, cursor: string): string {
+  const { channel } = notification;
+  return JSON.stringify({ type: "notification", channel, data: notification, cursor });
+}
+
+function readAuth(data: RawData): { token?: unknown; cursor?: unknown } {
   try {
     const message = JSON.parse(data.toString());
-    return message?.type === "auth" ? message.token : undefined;
+    return message?.type === "auth" ? message : {};
   } catch {
-    return undefined;
+    return {};
   }
 }
