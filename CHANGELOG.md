@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The Docker image tag `latest` stays on 1.x. The newest build of 2.x has the tag `next`
+
 ## [2.0.0] - 2026-12-27
 
 A clean major release. Nothing is kept for backward compatibility. The Drupal module

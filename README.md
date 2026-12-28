@@ -51,6 +51,14 @@ npm start
 With Docker: `API_KEY=change-me docker compose up`. The API is then on port 3001 and the
 WebSocket on port 8081.
 
+The image is `ghcr.io/d34dman/notification-server`. Use a version in production:
+
+| Tag | Version |
+|---|---|
+| `2.0`, `2.0.0` | This version |
+| `next` | The newest build of 2.x from `main` |
+| `latest` | Stays on 1.x, because 2.x does not work with clients made for 1.x |
+
 ### Environment variables
 
 | Variable | Default | Description |
