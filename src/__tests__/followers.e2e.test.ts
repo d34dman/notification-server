@@ -172,6 +172,28 @@ describe("Catching up and removing followers", () => {
       expect(first.messages[1]).toEqual({ type: "recheck", within: 2 });
     });
 
+    it("should spread several rechecks together", async () => {
+      const channels = Array.from({ length: 4 }, uniqueChannel);
+      const followers = [];
+      for (let i = 0; i < 80; i++) {
+        followers.push(open((await createSession([channels[i % 4]])).token));
+      }
+      const all = await Promise.all(followers);
+      for (const name of channels) await recheck({ channel: name });
+      await Promise.all(all.map(({ closed }) => closed));
+      expect(all.slice(0, 4).map(({ messages }) => messages[1].within)).toEqual([1, 1, 2, 2]);
+    });
+
+    it("should refuse an access check that is too old to know", async () => {
+      const send = (accessAge: number) =>
+        server.api
+          .post("/api/sessions")
+          .set(auth)
+          .send({ channels: [channel], accessAge });
+      await send(58).expect(201);
+      await send(59).expect(409);
+    });
+
     it("should refuse sessions whose access was checked before", async () => {
       for (const target of [{ channel }, { user: "7" }]) {
         await recheck(target);

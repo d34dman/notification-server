@@ -141,6 +141,9 @@ export class SessionService {
    */
   public isOutdated(channels: string[], user?: string, accessAge?: number): boolean {
     const time = accessAge === undefined ? RECHECK_TIME : accessAge * 1000 + TRANSIT_TIME;
+    if (time >= RECHECK_MEMORY) {
+      return true;
+    }
     const start = Date.now() - time;
     return [`user:${user}`, ...channels.map(channel => `channel:${channel}`)].some(
       key => (this.rechecked.get(key) ?? 0) - RECHECK_MEMORY >= start

@@ -35,6 +35,8 @@ export class ConnectionManager {
   private readonly pending = new Set<WebSocket>();
   private readonly addresses = new Map<string, number>();
   private readonly log = new MessageLog();
+  /** When all clients of earlier rechecks are back. */
+  private returnsUntil = 0;
   private readonly heartbeat: NodeJS.Timeout;
 
   /**
@@ -155,7 +157,14 @@ export class ConnectionManager {
       "channel" in target
         ? [...(this.channels.get(target.channel) ?? [])]
         : [...this.connections.values()].filter(c => c.user === target.user);
-    const within = Math.min(Math.ceil(connections.length / RETURNS_PER_SECOND), MAX_RETURN_TIME);
+    // Several rechecks in a row share the time, for example of all projects of a
+    // user.
+    const now = Date.now();
+    this.returnsUntil = Math.min(
+      Math.max(now, this.returnsUntil) + (connections.length / RETURNS_PER_SECOND) * 1000,
+      now + MAX_RETURN_TIME * 1000
+    );
+    const within = Math.ceil((this.returnsUntil - now) / 1000);
     const message = JSON.stringify({ type: "recheck", within });
     connections.forEach(({ ws }) => ws.send(message));
     return this.closeAll(connections);

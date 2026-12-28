@@ -3,7 +3,8 @@
 Tells browsers that something changed. A backend publishes short messages to channels
 over HTTP, and browsers receive them over a WebSocket.
 
-- The backend decides who may follow which channel. The server does not know users.
+- The backend decides who may follow which channel. The server only
+  keeps the IDs that the backend sends.
 - Messages are delivered to connected clients only. One may get lost, so treat a message
   as a hint to fetch again, and keep a slow poll as a backup.
 
@@ -103,6 +104,8 @@ Send the API key as `X-API-Key: <key>` or `Authorization: Bearer <key>`. Details
   including the time to load the user. A session is then refused with 409 if there was a
   recheck since. Allow at most one second for this call. Without `accessAge`, sessions shortly
   after a recheck last only 30 seconds.
+- Requests with a valid API key are not rate limited. All others are limited to 100
+  requests a minute per IP address, of which 30 may be writes.
 
 ```bash
 curl -X POST http://localhost:3000/api/sessions \
@@ -159,13 +162,13 @@ one second plus a random part of `within` seconds, then ask your backend for a n
 - Keep the HTTP port private if only your backend uses it. Browsers need the WebSocket
   port only.
 - Set `MAX_CONNECTIONS_PER_IP`, for example to `100`. Every open tab is one connection, two
-  while it is replaced, and
-  offices often share one address. Behind a proxy this needs `TRUST_PROXY`, or all visitors
+  while it is replaced, and offices often share one address. Behind a proxy this needs `TRUST_PROXY`, or all visitors
   count as one.
 - Set `CORS_ORIGIN` to your sites, and protect Redis with a password.
 - Run one instance. Connections and sessions are kept in its memory, so a second instance
   behind the same address would not deliver every message.
-- Use one server for each site or environment, or make sure that channel names differ.
+- Use one server for each site or environment, or make sure that channel names and
+  user IDs differ.
   Everybody with the API key can publish to every channel.
 
 ## Development

@@ -50,7 +50,8 @@ paths:
                   description: |
                     Seconds since the backend started to check access. The session is refused
                     if there was a recheck since then. One second is added for the way here,
-                    so the call must not take longer. Without it, sessions less than 10
+                    so the call must not take longer. 59 seconds or more
+                    are always refused. Without it, sessions less than 10
                     seconds after a recheck last only 30 seconds.
       responses:
         "201":
